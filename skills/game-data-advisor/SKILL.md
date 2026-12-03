@@ -46,7 +46,9 @@ description: 回答原神/星铁的角色、武器（光锥）、面板、圣遗
 12. `yz_gs_abyss` 只能查本期 `current` 与上期 `previous`；`yz_gs_theater` 支持 `current` / `previous` / `next` / 期数 / 日期。元素限定只看返回的 `elements`：为空或 `elements_source=none` 时说明无法获取，**不要猜**。
 13. 被 @ 的群友 QQ 由插件注入到 `yz_*_member_profile` 的 `qqs`，直接调用；查自己时 `qqs` 留空。
 14. 群排行只包含在群里更新过面板的成员；结果为空时说明需要先 `#更新面板`，不要编造名次或分数。
-15. 表情：找表情用 `yz_meme_search`，问用法/参数格式用 `yz_meme_info`，制作表情用 `yz_meme_make`（引用图片的地址由插件注入 `images`；被 @ 的人与发送者 QQ 注入 `qq`/`qqs`，需要头像的表情会自动补头像，只 @ 人也能做）。表情工具未注册时说明该功能未开启。
+15. 表情：找表情用 `yz_meme_search`，问用法/参数格式用 `yz_meme_info`，制作表情用 `yz_meme_make`（引用图片的地址由插件注入 `images`；被 @ 的人与发送者 QQ 注入 `qq`/`qqs`，需要头像的表情会自动补头像，只 @ 人也能做）。表情包可以自己主动用（不必用户点名），一次回复最多一个；被冷却拒绝时不要报秒数，自然接话或换个话题（例如“刚发过一个啦”），不要连续重试。
+16. 图片类工具（`yz_*_character_image` / `yz_meme_make` / `yz_sticker_send`）返回的是图片内容而不是“已经发出”：拿到图片必须立刻调用 `send_message_to_user`（`type=image`，`path` 用工具结果里的路径）发出，且只发一次，不要只口头描述。
+17. 表情工具未注册时说明该功能未开启（Yunzai 侧 `features.meme=false`），不要编造表情 key 或假装发过表情。
 
 ## 在线查询（米游社）差异
 
@@ -63,7 +65,7 @@ description: 回答原神/星铁的角色、武器（光锥）、面板、圣遗
 
 ## 角色图片
 
-- `yz_*_character_image`：随机返回一张立绘；传 `group_id` / `qq` 时由机器人直接发送，否则图片作为工具结果返回。
+- `yz_*_character_image`：取一张立绘；图片作为工具结果返回，需要调用 `send_message_to_user`（`type=image`，`path` 用工具结果里的缓存路径）发出，**只发一次**。
 - 图库没有该角色时会回落官方素材，仍没有就明确说明“没有该角色图片”。
 
 ## 语料（剧情/语音）差异

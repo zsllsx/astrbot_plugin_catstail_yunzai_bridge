@@ -67,6 +67,19 @@ Yunzai 侧 `catstail-yunzai-mcp` 新增 15 个工具（体力、原石札记、�
 
 同时（Yunzai 侧）`yz_meme_make` 增加 `qqs` / `avatar_source`：图片不足时用 QQ 头像补图（@ 的人在前、发送者兜底，走 `q1.qlogo.cn`），所以「@ 某人做个表情」不再需要用户发截图。
 
+### 已完成：图片改由 AstrBot 侧发送（2026-12-03 晚）
+
+现象：多 bot 账号同时在线时，角色图片、表情包、表情制作的成品图有时从**别的号**发出（群聊、私聊都出现过）。
+
+原因：发图是 Yunzai 侧执行的（`sendGroupImage` / `sendPrivateImage`），而 Yunzai 的 `Bot.pickGroup/pickFriend` 不传账号时按 `Bot.uin` 随机/轮换选号，插件完全没参与决策。
+
+调整（客户端投递，符合 MCP 语义：工具返回内容，客户端决定用哪个账号发）：
+
+1. Yunzai 侧：`yz_*_character_image`、`yz_meme_make`、`yz_sticker_send` 标为 `kind: media`，默认返回 MCP image content，只有显式传 `group_id` 才由 Yunzai 直发；`yz_sticker_send` 补了“无目标返回图片”分支；`qq` 改为限流身份，不再触发私聊发送；限流（meme / characterImage / sticker 冷却）与投递方式解耦，照常生效。
+2. 本插件：`is_client_media_tool()` 判定图片类工具，**不注入 `group_id`**（并清掉模型给的值），只注入 `qq` 作身份；新增 `MEDIA_RULES` 规则块（图片必须用 `send_message_to_user` 转交、表情可主动使用、一次一个、命中冷却不报秒数而是自然接话），条件追加；`/yz_mcp status` 增加「图片投递: AstrBot 侧」。
+3. 提示词：第 8 条放开表情包（可以主动用），第 16 条说明工具返回的是图片本身；`MEDIA_RULES` 明确“拿到图片必须立刻调用 `send_message_to_user` 发出，且只发一次”。
+4. 按需求**不做**兜底开关（`media_delivery: client|yunzai`）；`yz_group_poke` / `yz_group_reaction` 仍是 Yunzai 执行（动作类没有可返回的内容）。
+
 ### 待办 / 可继续做
 
 - [ ] 语义（向量）召回：目前依赖 Yunzai 侧 BM25，本插件无需改动。
@@ -111,6 +124,7 @@ skills/game-data-advisor/SKILL.md   # 随插件分发的 Skill
 - **不要用 base64 传图**：Yunzai 的 `express.json()` 默认 100kb，data URI 会直接 413；跨服务传图只能给 URL（文件服务 `/api/file/<token>` 或平台 URL）。
 - **文件服务**：`file_token_service.register_file(path, timeout=900, single_use=False)`，token 过期后链接失效，所以下载要趁早（注入即用，无需缓存图片）。
 - **头像**：`qq`/`qqs` 注入后由 Yunzai 直接拉 `q1.qlogo.cn`，与本插件无关；不要在桥接侧下载头像再传。
+- **图片投递**（2026-12-03 晚）：`yz_*_character_image`、`yz_meme_make`、`yz_sticker_send` 是 `kind: media`，**不注入 `group_id`**（`is_client_media_tool()`），让 Yunzai 把图片作为工具结果返回，再由 AstrBot 的 `send_message_to_user` 发出。谁收到消息就由谁发，多 bot 不会串号；注入的 `qq` 只用于限流/头像。`poke`/`reaction` 仍然由 Yunzai 执行（动作类没有可返回的内容）。
 - **CK 提示话术**：体力/原石/剧诗未绑定时一律引导 `#扫码登陆`（Yunzai 侧 genshin 插件指令），不要说“请提供 UID”。
 - **自更新**（2026-11-26）：`/yz_mcp update` = fetch → 对比 → `merge --ff-only` → `restart_process` 自动重启。容器镜像**没有 ssh 客户端**，而 origin 是 SSH 地址，所以必须能回退到 HTTPS（`_https_fallback`），否则 fetch 一定失败。插件目录是 bind mount，容器内 merge 等于改宿主机工作区。
 - **注入优先级**（2026-11-26）：`qq` / `message_id` 强制覆盖模型填的值（模型不可能知道，编造即串号或贴错消息）；`group_id` 仅在模型给的**不是纯数字**或缺失时覆盖，纯数字保留（允许显式操作其他群）。拿不到真实 `message_id` 时主动清空模型值，让服务端返回“缺少 message_id”，而不是让它贴到随机消息上。
@@ -133,7 +147,8 @@ skills/game-data-advisor/SKILL.md   # 随插件分发的 Skill
 - [ ] 群聊“我还剩多少体力”→ 未绑 CK 时提示发 `#扫码登陆`；绑了则返回真实体力。
 - [ ] 群聊“这期剧诗什么元素”→ 有 `elements` 才回答，`elements_source=none` 时说明无法获取。
 - [ ] 群聊“看下群里的胡桃排行”→ 走 `yz_gs_group_rank`；无记录时提示 `#更新面板`。
-- [ ] 群聊“来张胡桃的图”→ 走 `yz_gs_character_image` 并收到图片。
+- [ ] 群聊“来张胡桃的图”→ 走 `yz_gs_character_image`，工具结果里是图片（不带 `group_id`），图片由当前账号发出。
+- [ ] 多 bot 账号同时在线：在 A 号发“来张胡桃的图”“发个表情包”→ 图片从 **A 号** 发出，不会从 B 号发出。
 - [ ] 群聊“帮我做个xx表情”（引用图片）→ `yz_meme_make` 的 `images` 带上了 URL（`/api/file/...` 或平台 URL）；未开 `features.meme` 时说功能未开启。
 - [ ] 群聊“@某人 射一下”→ `yz_meme_make` 参数含 `qqs`，返回 `avatars` 里有该 QQ，群里收到成品图。
 - [ ] 群聊“用我的头像做个xx”→ `avatar_source=sender` 或 `auto` 兜底，返回 `avatars=[自己QQ]`。

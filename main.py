@@ -29,7 +29,7 @@ SYSTEM_RULES = """【catstail 游戏数据规则】
 5. 回答面板时带上数据时间；stale=true 时提醒用户可先执行 #更新面板。
 6. 未接入的游戏（如绝区零）直接说明暂不支持，不要假装查询；没有对应前缀的工具也不要用其他游戏的工具顶替。
 7. 工具返回的数值是唯一事实来源；配队/词条建议必须基于这些数值。
-8. 只有用户明确要求"戳一戳/贴表情/发表情包"时才调用群互动工具；一次调用只做一次，被冷却拒绝时如实告知还要等多久，不要连续重试。
+8. 戳一戳、贴表情属于打扰性操作，只有用户明确要求时才调用，一次只做一个；被冷却拒绝时不要报秒数，自然回应或换个话题，不要连续重试。表情包按下面的图片与表情规则来，可以主动使用。
 9. 群互动工具里的 qq、group_id、message_id 全部由插件在调用前自动注入真实值，你不需要也无法提供：不要填写、不要编造，更不要因为"没有 message_id"就拒绝调用或让用户重新发消息，直接调用工具即可；只有工具返回消息找不到/已过期这类错误时，才请用户重新发一条。
 10. 用户用别称、简写、错字或称号称呼角色（如“胡淘”“往生堂堂主”）时，先用对应游戏的 yz_*_alias_resolve 确认是哪个角色，再查面板或圣遗物；解析不到就如实说明，不要猜成其他角色。
 11. 体力（yz_*_daily_note）、原石/星琼札记（yz_*_primogem_ledger）、剧诗（yz_gs_theater）必须使用用户本人绑定的米游社 Cookie：返回 CK_NOT_BOUND 时，让用户在聊天里直接发送 #扫码登陆 完成绑定后再查；不要说“请提供 UID”，也不要编造体力、原石等数值。
@@ -38,6 +38,14 @@ SYSTEM_RULES = """【catstail 游戏数据规则】
 14. 群排行用 yz_*_group_rank：只包含在群里更新过面板的成员，结果为空时说明需要成员先 #更新面板；不要编造名次、分数或排序。
 15. 用户要角色立绘/角色图片时用 yz_*_character_image；不要用面板数据代替，也不要凭空描述立绘内容。
 16. 表情：找表情用 yz_meme_search，问用法/参数格式用 yz_meme_info，制作表情用 yz_meme_make。本条消息或引用图片的地址已由插件注入 images；被 @ 的人与发送者的 QQ 已注入 qq/qqs，需要头像的表情会自动用他们的头像补图，所以用户只 @ 人时直接调用即可，不要先要求用户发图。表情工具未注册就说明该功能未开启，不要编造表情 key、参数或成品效果。"""
+
+# 图片类工具由 AstrBot 侧投递：工具只返回图片，必须再调用 send_message_to_user 才算发给用户。
+MEDIA_RULES = """【图片与表情规则】
+1. yz_*_character_image、yz_meme_make、yz_sticker_send 返回的是图片内容，不是"已经发出去"：拿到图片后必须立刻调用 send_message_to_user（type=image，path 用工具结果里给出的缓存路径）把图片发给用户，并且只发一次，不要重复发送同一张，也不要只口头描述图片。
+2. 表情包是你自己的表达方式，不需要用户点名：语气合适、想活跃气氛、想吐槽或被逗笑时，可以自己 yz_meme_search 挑一个，或 yz_meme_make 做一个发出去；一次回复最多一个表情，同一轮里不要连发。
+3. 制作表情优先用现成素材：文字从用户这句话里取，图片用本条消息或引用图片（已注入 images），要头像用 qq/qqs（已注入）；缺参数就问一句，不要编造表情 key 或参数。
+4. 表情 key 必须来自 yz_meme_search / yz_meme_info 的返回；搜不到就如实说没有，不要臆造。
+5. 这些工具有冷却（Yunzai 侧与本插件都会限流）：返回 COOLDOWN 时**不要报还剩多少秒**，也不要换工具硬发或连续重试；像真人一样接话——比如「刚发过一个啦」、换个话题、或者干脆用文字聊。用户连着说「再来一个」时同理，别每句都调工具，等一会儿或下一轮再试。"""
 
 # 语料工具按数据注册：Yunzai 侧没导入语料就整组不注册，规则也要跟着条件追加，
 # 否则模型会去调用不存在的工具。
@@ -56,6 +64,8 @@ ONLINE_TOOL_HINTS = ("_daily_note", "_primogem_ledger", "_abyss", "_theater")
 IMAGE_TOOL_HINTS = ("_character_image",)
 RANK_TOOL_HINTS = ("_member_profile", "_group_rank")
 MEME_TOOL_HINTS = ("yz_meme_",)
+# 图片交给 AstrBot 侧发送的工具：不注入发送目标，让工具返回图片内容
+CLIENT_MEDIA_TOOL_HINTS = ("_character_image", "yz_sticker_send", "yz_meme_make")
 # 用户绑定米游社 Cookie 的指令（Yunzai 侧 genshin 插件提供）
 CK_BIND_HINT = "#扫码登陆"
 # 一次最多注入多少个被 @ 的群友（与 Yunzai 侧 groupProfile.maxMembers 默认值一致）
@@ -82,6 +92,17 @@ def is_rank_tool(name: str) -> bool:
 
 def is_meme_tool(name: str) -> bool:
     return name.startswith(MEME_TOOL_HINTS[0])
+
+
+def is_client_media_tool(name: str) -> bool:
+    """图片由 AstrBot 侧投递的工具（角色图片 / 表情包 / 表情制作）。
+
+    这些工具默认把图片作为工具结果返回，由本插件所在客户端用 send_message_to_user
+    发给用户；不能注入 group_id，否则 Yunzai 会自己发（多 bot 时会串号）。
+    """
+    return name.startswith("yz_") and any(
+        hint in name for hint in CLIENT_MEDIA_TOOL_HINTS
+    )
 
 
 def _component_kind(comp: Any) -> str:
@@ -847,6 +868,8 @@ class CatstailYunzaiBridge(Star):
         extra = SYSTEM_RULES
         if any(is_lore_tool(name) for name in owned):
             extra += "\n\n" + LORE_RULES
+        if any(is_client_media_tool(name) for name in owned):
+            extra += "\n\n" + MEDIA_RULES
         tools = self._manifest_tool_names()
         if tools:
             extra += "\n当前可用工具：" + self._tool_summary(tools) + "。"
@@ -942,7 +965,12 @@ class CatstailYunzaiBridge(Star):
         elif not sender.isdigit() and accepts("qq"):
             # 非 QQ 平台或取不到发送者时，清掉模型可能编造的 qq
             tool_args.pop("qq", None)
-        if put("group_id", group_id, force=True, keep_digits=True):
+        # 图片类工具由 AstrBot 侧发送：不注入 group_id，让 Yunzai 把图片当工具结果返回，
+        # 否则图片会由 Yunzai 的某个 bot 账号直接发出去（多账号时可能串号）
+        if is_client_media_tool(name):
+            if accepts("group_id"):
+                tool_args.pop("group_id", None)
+        elif put("group_id", group_id, force=True, keep_digits=True):
             injected.append("group_id")
         if put("message_id", message_id, force=True):
             injected.append("message_id")
@@ -1400,6 +1428,12 @@ class CatstailYunzaiBridge(Star):
         if bool(self._get("inject_images", True)):
             backend = "文件服务" if bool(self._get("image_file_service", True)) else "仅平台 URL"
             lines.append(f"图片回传: {backend}（{self._image_public_base() or '未配置可达地址'}）")
+
+        media_tools = [name for name in tools if is_client_media_tool(name)]
+        if media_tools:
+            lines.append(
+                f"图片投递: AstrBot 侧（{len(media_tools)} 个工具返回图片，由 send_message_to_user 发出）"
+            )
 
         if self._manifest:
             lines.append(

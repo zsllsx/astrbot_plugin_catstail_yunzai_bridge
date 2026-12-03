@@ -7,6 +7,7 @@
 - 启动时自动写入/更新 AstrBot 的 MCP 配置（`data/mcp_server.json`）
 - 自动重连：Yunzai 后启动或重启时按重试间隔自动连接；Yunzai 侧工具清单变化后执行 `/yz_mcp reload` 刷新
 - 上下文注入：调用 `yz_*` 工具前把当前 QQ、群号、消息 ID 写进对应参数（只注入工具声明过的字段）
+- 图片由 AstrBot 发送：角色图片 / 表情制作 / 表情包工具只返回图片内容（不注入群号），由本插件用 `send_message_to_user` 发给用户——谁收到消息就由谁发，多 bot 不串号
 - 群友注入：把消息里被 **@** 的群友 QQ 注入 `qqs`，一次查多人面板（`yz_*_member_profile`）
 - 图片注入：把本条消息与**引用消息**里的图片地址（仅 http/https）注入 `images`，供 `yz_meme_make` 制作表情
 - 固定提示词：要求先查工具、缺失数据如实说明、面板数据带时间；角色别称/简写/错字先走 `yz_*_alias_resolve`
@@ -109,7 +110,7 @@ environment:
 
 - `qq` 取当前发言人（不取被 @ 的人），"查我自己"由插件注入；`uid` 仍可由模型按用户明说的值填写，Yunzai 侧显式 UID 优先。
 - `qqs`：消息里被 **@** 的群友 QQ（排除机器人自己与 @全体成员，上限 10），用于 `yz_*_member_profile` 一次查多人。模型从 `@昵称(qq)` 纯文本里读可能漏人，因此以消息段为准并合并模型给的值。
-- `group_id`：模型给纯数字时保留（允许显式操作其他群），否则用当前群。
+- `group_id`：模型给纯数字时保留（允许显式操作其他群），否则用当前群；**图片类工具除外**——`yz_*_character_image`、`yz_meme_make`、`yz_sticker_send` 一律不注入群号（并清掉模型给的值），否则 Yunzai 会自己发图，多 bot 时串号。
 - `message_id`：强制用本条消息 ID；取不到时清空模型值，让服务端返回“缺少 message_id”，而不是贴到随机消息上。
 - `images`：本条消息与**引用消息**里的图片地址，只接受 http/https（Yunzai 侧按 URL 下载），本地路径或 `file://` 不会下发。
 - 非 QQ 平台或取不到发送者时，会移除模型可能编造的 `qq`，让 Yunzai 返回 `UID_NOT_BOUND`。
@@ -137,6 +138,8 @@ environment:
 - `image_public_base`：Yunzai 访问 AstrBot 的地址，留空依次取 AstrBot 的 `callback_api_base`、`http://127.0.0.1:<dashboard 端口>`；
 - 平台给的图片 URL 有时效，过期会生成失败，让用户重新发图即可；
 - 只有 Yunzai 侧 `features.meme=true` 时才有表情工具；未注册时提示词里也不会出现表情规则。
+
+**图片谁发**：`yz_*_character_image` / `yz_meme_make` / `yz_sticker_send` 都是 `kind: media`，只把图片作为工具结果返回，由 AstrBot 用内置的 `send_message_to_user` 发出（发到当前会话、用收到消息的那个账号）。插件会通过 `MEDIA_RULES` 要求模型“拿到图片立刻转发，且只发一次”，并允许模型自己决定用不用表情包（不必用户点名），频率由 Yunzai 侧冷却与本插件限流共同约束；命中冷却时不报秒数，让模型自然接话。
 
 ## 指令
 
@@ -191,8 +194,10 @@ AstrBot 启动
   ├─ on_llm_request：追加固定规则；存在语料/表情工具时按需追加对应规则
   ├─ 模型调用 yz_gs_player_profile（不填 qq）或 yz_gs_lore_search
   ├─ on_using_llm_tool：注入 qq / group_id / message_id，
-  │   按工具声明再注入 qqs（被 @ 的群友）与 images（消息/引用里的图片）
-  └─ MCP 返回数据，模型基于数据回答
+  │   按工具声明再注入 qqs（被 @ 的群友）与 images（消息/引用里的图片）；
+  │   图片类工具不注入 group_id（让 Yunzai 只返回图片）
+  ├─ MCP 返回数据；图片工具返回 MCP image content
+  └─ 模型基于数据回答；图片再经 send_message_to_user 由 AstrBot 发给用户
 ```
 
 ## 排障
@@ -219,6 +224,8 @@ AstrBot 启动
 | 表情生成提示图片不足 | 一是图片没注入（看 `status` 的「图片回传」地址是否可达，必要时配 `image_public_base`）；二是图片没给也没 @ 人。可以只 @ 一个群友用其头像，或让用户重新发图 |
 | 日志出现「消息里有图片，但没能转成可访问地址」 | 平台没给 http url 且文件服务转存失败：配置 AstrBot 的 `callback_api_base`（或本插件 `image_public_base`）为本机/内网可达地址；Yunzai 远程部署时必须填公网可达地址 |
 | 图片回传地址是 `127.0.0.1:6185` 但 Yunzai 连不上 | Yunzai 与 AstrBot 不同机/不同网络时，`image_public_base` 要填 Yunzai 能访问的地址（如 `http://172.20.0.1:6185`、`https://astr.example.com`） |
+| 工具返回了图片但群里没收到 | 模型没调用 `send_message_to_user`，或平台不支持主动消息（`support_proactive_message=false`）；确认图片类工具已注册（`/yz_mcp status` 的「图片投递」行） |
+| 图片仍从别的 bot 号发出 | 说明还有 `group_id` 传给了图片类工具（插件已清空模型值）；升级本插件后重启，再确认 Yunzai 侧工具为 `kind: media` |
 | 模型不调用工具 | 检查人格是否启用了 MCP 工具；确认 `inject_prompt` 未被关闭 |
 | 查不到数据 | 用户是否绑定 UID、是否更新过面板；`stale=true` 时先 `#更新面板` |
 | 剧情/台词答“没有查到” | 语料是否导入、问题是否超出语料范围；用 `yz_lore_sources` 确认版本与覆盖类型 |
