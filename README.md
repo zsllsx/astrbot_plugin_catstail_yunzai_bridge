@@ -1,16 +1,21 @@
 # astrbot_plugin_catstail_yunzai_bridge
 
-把 Yunzai 侧的 `catstail-yunzai-mcp` 接入 AstrBot，让 AI 在回答原神/星铁角色、武器（光锥）、面板、圣遗物（遗器）、练度和活动问题时，基于真实数据而不是模型记忆。
+把 Yunzai 侧的 `catstail-yunzai-mcp` 接入 AstrBot，让 AI 在回答原神/星铁角色、武器（光锥）、面板、圣遗物（遗器）、练度、活动、体力、原石、深渊、剧诗、群排行与表情包问题时，基于真实数据而不是模型记忆。
 
 ## 功能
 
 - 启动时自动写入/更新 AstrBot 的 MCP 配置（`data/mcp_server.json`）
 - 自动重连：Yunzai 后启动或重启时按重试间隔自动连接；Yunzai 侧工具清单变化后执行 `/yz_mcp reload` 刷新
 - 上下文注入：调用 `yz_*` 工具前把当前 QQ、群号、消息 ID 写进对应参数（只注入工具声明过的字段）
+- 群友注入：把消息里被 **@** 的群友 QQ 注入 `qqs`，一次查多人面板（`yz_*_member_profile`）
+- 图片注入：把本条消息与**引用消息**里的图片地址（仅 http/https）注入 `images`，供 `yz_meme_make` 制作表情
 - 固定提示词：要求先查工具、缺失数据如实说明、面板数据带时间；角色别称/简写/错字先走 `yz_*_alias_resolve`
+- 米游社在线查询：体力/原石札记/深渊/剧诗（`yz_*_daily_note` / `yz_*_primogem_ledger` / `yz_gs_abyss` / `yz_gs_theater`），未绑 CK 时引导用户发 `#扫码登陆`
+- 角色图片与群排行：`yz_*_character_image` / `yz_*_group_rank`
 - 剧情/语音语料：`yz_*_lore_search` / `lore_entry` / `voice_list` / `voice_line` 与 `yz_lore_sources`；Yunzai 侧未导入语料时整组不注册，插件也不会追加语料规则
+- 表情包：`yz_meme_search` / `yz_meme_info` / `yz_meme_make`；Yunzai 侧 `features.meme` 关闭时不注册，插件也不会追加表情规则
 - 随插件提供 Skill：`game-data-advisor`
-- 管理指令：`/yz_mcp status|reload|tools`
+- 管理指令：`/yz_mcp status|reload|reconnect|tools|update`
 
 ## 前置条件
 
@@ -18,6 +23,8 @@
 2. Yunzai 的 `config/config/server.yaml` 已开启 `auth`。Yunzai 侧 MCP 插件不再维护独立 Token，`/mcp` 与其它 Yunzai HTTP 接口共用这份凭据；`auth` 为空时插件拒绝挂载 `/mcp`。
 3. AstrBot 能访问 Yunzai 的 HTTP 地址（同机用 `127.0.0.1`，Docker 用宿主机 IP / 服务名）。
 4. 需要剧情/语音能力时，Yunzai 侧先导入语料（`node plugins/catstail-yunzai-mcp/scripts/lore-import.mjs --from genshin-db --game gs`），否则语料工具不会注册。
+5. 需要体力/原石/剧诗时，用户要在 Yunzai 所在聊天里发送 `#扫码登陆` 绑定米游社 Cookie（插件不存储、只透传查询）；深渊可退回共享 CK。
+6. 需要表情能力时，Yunzai 侧需安装 `meme-plugin` 并打开 `catstail-yunzai-mcp` 的 `features.meme`（默认关闭）。
 
 ## 安装
 
@@ -46,7 +53,11 @@ WebUI → 插件 → `Catstail 游戏数据桥接`。
 | `server_name` | `catstail-yunzai` | AstrBot 中的 MCP 服务名 |
 | `auto_register` | `true` | 自动写入并启用 MCP 配置 |
 | `overwrite_existing` | `true` | 配置存在时也重写并重连，使新 Token/地址生效 |
-| `inject_identity` | `true` | 调用 `yz_*` 前注入当前 QQ / 群号 / 消息 ID |
+| `inject_identity` | `true` | 调用 `yz_*` 前注入当前 QQ / 群号 / 消息 ID（同时是下面两个注入项的总开关） |
+| `inject_mentions` | `true` | 把被 @ 的群友 QQ 注入 `qqs`（批量查面板） |
+| `inject_images` | `true` | 把本条/引用消息里的图片地址注入 `images`（表情制作） |
+| `image_file_service` | `true` | 图片没有 http 地址时，转存到 AstrBot 文件服务（`/api/file/<token>`）再交给 Yunzai |
+| `image_public_base` | 空 | Yunzai 访问 AstrBot 的地址；留空用 `callback_api_base`，再退到 `http://127.0.0.1:<dashboard 端口>` |
 | `inject_prompt` | `true` | 追加游戏数据规则到系统提示词 |
 | `tool_prefix` | `yz_` | 需要注入身份的工具前缀 |
 | `connect_timeout` | `30` | 连接/清单请求超时（秒） |
@@ -94,18 +105,44 @@ environment:
 
 **Skill 不需要恢复**：AstrBot 每次列举技能时实时扫描 `plugins/<插件目录>/skills/*/SKILL.md`，新技能默认 `active=true`，`data/skills.json` 被删会自动重建。如果重装后 `data/skills.json` 里始终没有 `game-data-advisor`，说明插件目录没被正确识别（常见于解压 zip 多出一层 `xxx-main/` 目录）。
 
-## 身份规则
+## 身份与上下文注入
 
-- 群聊中 `qq` 取当前发言人，不取被 @ 的人，因此只能查“自己”。
-- 用户明确给出他人 UID 时，模型可以填 `uid`；Yunzai 侧显式 UID 优先。
+- `qq` 取当前发言人（不取被 @ 的人），"查我自己"由插件注入；`uid` 仍可由模型按用户明说的值填写，Yunzai 侧显式 UID 优先。
+- `qqs`：消息里被 **@** 的群友 QQ（排除机器人自己与 @全体成员，上限 10），用于 `yz_*_member_profile` 一次查多人。模型从 `@昵称(qq)` 纯文本里读可能漏人，因此以消息段为准并合并模型给的值。
+- `group_id`：模型给纯数字时保留（允许显式操作其他群），否则用当前群。
+- `message_id`：强制用本条消息 ID；取不到时清空模型值，让服务端返回“缺少 message_id”，而不是贴到随机消息上。
+- `images`：本条消息与**引用消息**里的图片地址，只接受 http/https（Yunzai 侧按 URL 下载），本地路径或 `file://` 不会下发。
 - 非 QQ 平台或取不到发送者时，会移除模型可能编造的 `qq`，让 Yunzai 返回 `UID_NOT_BOUND`。
 - 本插件不做权限审计；该凭据等同于 Yunzai 全站 HTTP 访问权限（`/api`、`/File` 同样认它），不要外泄。
+
+## 在线查询（需要用户绑定 CK）
+
+体力、原石/星琼札记、剧诗必须使用用户本人的米游社 Cookie，本插件不存储 Cookie：
+
+- 未绑定：工具返回 `CK_NOT_BOUND`，提示词要求模型让用户在聊天里发送 `#扫码登陆`；
+- Cookie 失效：米游社 `retcode=-100`，同样引导重新扫码；
+- 深渊：没绑 CK 时模型可传 `uid`，Yunzai 侧退回共享 CK 查询公开战绩；
+- 剧诗元素限定接口不返回，`elements_source` 为 `config`（管理员配置）或 `none`（无数据）时，模型不应说具体元素。
+
+## 表情与图片
+
+`yz_meme_make` 的图片有两种来源：
+
+1. **消息里的图片**：插件把本条消息与引用消息中的图片注入 `images`。还没有 http 地址时（平台只给本地路径）会转存到 AstrBot 文件服务并生成 `…/api/file/<token>`（该接口免鉴权，token 有效期 15 分钟），Yunzai 按 URL 下载。
+2. **头像**：`qq`（发送者）与 `qqs`（被 @ 的群友）由插件注入，Yunzai 侧图片不足时用 QQ 头像补图——**只 @ 一个人就能做“贴头像”类表情**，不需要发图。
+
+相关开关与地址：
+
+- `inject_images` / `image_file_service`：控制图片注入与文件服务兜底；
+- `image_public_base`：Yunzai 访问 AstrBot 的地址，留空依次取 AstrBot 的 `callback_api_base`、`http://127.0.0.1:<dashboard 端口>`；
+- 平台给的图片 URL 有时效，过期会生成失败，让用户重新发图即可；
+- 只有 Yunzai 侧 `features.meme=true` 时才有表情工具；未注册时提示词里也不会出现表情规则。
 
 ## 指令
 
 | 指令 | 权限 | 作用 |
 | --- | --- | --- |
-| `/yz_mcp status` | 管理员 | 查看地址、Token 掩码、连接状态、工具数、语料工具数、自愈参数、最近错误 |
+| `/yz_mcp status` | 管理员 | 查看地址、Token 掩码、连接状态、工具数（含语料/在线/表情/扩展分类）、注入开关、自愈参数、最近错误 |
 | `/yz_mcp reload` | 管理员 | 重新写入配置并重连 MCP |
 | `/yz_mcp reconnect` | 管理员 | 立即自愈连接（不重写配置） |
 | `/yz_mcp tools` | 管理员 | 列出已注册的 `yz_*` 工具 |
@@ -151,9 +188,10 @@ AstrBot 启动
        └─ 失败则按 retry_interval 重试
 
 用户提问
-  ├─ on_llm_request：追加固定规则；存在语料工具时再追加语料规则
+  ├─ on_llm_request：追加固定规则；存在语料/表情工具时按需追加对应规则
   ├─ 模型调用 yz_gs_player_profile（不填 qq）或 yz_gs_lore_search
-  ├─ on_using_llm_tool：tool_args["qq"] = 当前 QQ（仅注入工具声明过的参数）
+  ├─ on_using_llm_tool：注入 qq / group_id / message_id，
+  │   按工具声明再注入 qqs（被 @ 的群友）与 images（消息/引用里的图片）
   └─ MCP 返回数据，模型基于数据回答
 ```
 
@@ -168,8 +206,19 @@ AstrBot 启动
 | 重装插件后配置里的凭据变空 | AstrBot 安装失败时会删除 `_config.json`；重填 `token`，或给容器设置 `CATSTAIL_MCP_TOKEN` 兜底 |
 | 重装后 MCP 不自动注册、`mcp_server.json` 里没有该服务 | 配置被重置为空凭据，`_apply()` 在第一步就退出；见「清空 data 目录 / 重装插件后的恢复」 |
 | 重装后 `skills.json` 里始终没有 `game-data-advisor` | 插件目录没被识别，常见于解压 zip 多出一层 `xxx-main/`；确认 `plugins/<目录名>/metadata.yaml` 的 `name` 与目录名一致 |
-| 工具列表为空 | 查看 AstrBot 日志中的 `MCP 已连接`，确认 Yunzai 侧工具已注册（`gs` 下完整为 14 个） |
-| 只有 9 个工具、没有 `lore_*` | 语料组按数据注册：Yunzai 侧未导入 `data/lore` 时属正常现象；已导入则执行 `/yz_mcp reload` 刷新清单 |
+| 工具列表为空 | 查看 AstrBot 日志中的 `MCP 已连接`；`/yz_mcp status` 会分行显示 数据/语料/在线/表情 各有多少个工具 |
+| 缺少 `lore_*` / `voice_*` | 语料组按数据注册：Yunzai 侧未导入 `data/lore` 时属正常现象；已导入则执行 `/yz_mcp reload` 刷新清单 |
+| 缺少 `yz_meme_*` | Yunzai 侧 `features.meme=false`（默认关闭）；打开后 `/yz_mcp reload` |
+| 缺少 `daily_note` / `abyss` / `theater` | Yunzai 侧 `features.mys` 或 `mys.enabled` 关闭 |
+| 体力/原石返回 `CK_NOT_BOUND` | 用户没绑定米游社 Cookie，让其在 Yunzai 所在聊天里发 `#扫码登陆`；不要改为让用户提供 UID |
+| 体力/原石返回 `-100` | Cookie 已失效，重新 `#扫码登陆` |
+| 深渊查不到数据且没绑 CK | `yz_gs_abyss` 需要传 `uid` 才能退回共享 CK；共享 CK 池为空时同样提示 `#扫码登陆` |
+| 剧诗 `elements` 为空 | 接口不返回元素限定；需在 Yunzai `config.yaml` 的 `abyss.combatElements` 按档期配置 |
+| 群排行结果为空 | 排行为 miao-plugin 的本地记录，只包含在群里查过面板的成员；让成员先 `#更新面板` |
+| @ 了群友但没查到对方面板 | 对方未 `#绑定uid` 或未 `#更新面板`；`errors` 里会有具体原因 |
+| 表情生成提示图片不足 | 一是图片没注入（看 `status` 的「图片回传」地址是否可达，必要时配 `image_public_base`）；二是图片没给也没 @ 人。可以只 @ 一个群友用其头像，或让用户重新发图 |
+| 日志出现「消息里有图片，但没能转成可访问地址」 | 平台没给 http url 且文件服务转存失败：配置 AstrBot 的 `callback_api_base`（或本插件 `image_public_base`）为本机/内网可达地址；Yunzai 远程部署时必须填公网可达地址 |
+| 图片回传地址是 `127.0.0.1:6185` 但 Yunzai 连不上 | Yunzai 与 AstrBot 不同机/不同网络时，`image_public_base` 要填 Yunzai 能访问的地址（如 `http://172.20.0.1:6185`、`https://astr.example.com`） |
 | 模型不调用工具 | 检查人格是否启用了 MCP 工具；确认 `inject_prompt` 未被关闭 |
 | 查不到数据 | 用户是否绑定 UID、是否更新过面板；`stale=true` 时先 `#更新面板` |
 | 剧情/台词答“没有查到” | 语料是否导入、问题是否超出语料范围；用 `yz_lore_sources` 确认版本与覆盖类型 |
@@ -185,4 +234,6 @@ AstrBot 启动
 - 插件重载后会通过 `on_plugin_loaded` 重新同步 MCP 配置（老版本只在进程启动时同步一次）。
 - 仅处理 `yz_*` 工具；Yunzai 侧已接入原神（`gs`）与星铁（`sr`），绝区零（`zzz`）未接入。
 - 语料工具（`lore_*` / `voice_*` / `yz_lore_sources`）按数据注册，未导入 `data/lore` 时不出现，提示词里的语料规则也会自动省略。
-- 提示词中的工具清单按 `yz_<game>_*` 折叠成一行（如 `yz_gs_*: character_list/.../voice_line`），随 manifest 变化自动刷新。
+- 在线查询（`daily_note` / `primogem_ledger` / `abyss` / `theater`）需 Yunzai 侧 `features.mys` 开启；权限由用户自己的米游社 CK 决定，插件只透传提示。
+- 表情工具（`yz_meme_*`）需 Yunzai 侧 `features.meme` 开启，并依赖 `meme-plugin` 与可用的表情服务地址。
+- 提示词中的工具清单按 `yz_<game>_*` 折叠成一行（如 `yz_gs_*: character_list/.../voice_line`，`yz_meme_*: search/info/make`），随 manifest 变化自动刷新。

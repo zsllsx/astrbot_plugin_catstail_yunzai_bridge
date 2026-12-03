@@ -2,14 +2,17 @@ name: astrbot_plugin_catstail_yunzai_bridge
 display_name: Catstail 游戏数据桥接
 short_desc: 将 Yunzai 的 MCP 游戏数据工具接入 AstrBot，并注入当前用户身份
 desc: |
-  连接 Yunzai 侧的 catstail-yunzai-mcp（Streamable HTTP），把原神角色、武器、面板、
-  圣遗物、练度、活动，以及角色故事、语音台词、图鉴与考据语料提供给 AstrBot 的 AI 使用。
+  连接 Yunzai 侧的 catstail-yunzai-mcp（Streamable HTTP），把原神/星铁的角色、武器、面板、
+  圣遗物、练度、活动、体力、原石、深渊、剧诗、群排行、角色图片、表情包，
+  以及角色故事、语音台词、图鉴与考据语料提供给 AstrBot 的 AI 使用。
 
-  插件会在启动时自动写入/更新 MCP 配置，并在调用 yz_* 工具前注入当前 QQ，
-  避免模型询问 UID 或串号；同时提供固定提示词与 Skill，约束“先查数据再回答”。
+  插件会在启动时自动写入/更新 MCP 配置，并在调用 yz_* 工具前注入当前 QQ、群号、消息 ID，
+  以及被 @ 群友的 QQ 与消息里的图片地址，避免模型询问 UID、串号或漏图；同时提供固定提示词与 Skill，
+  约束“先查数据再回答”。
 
-  需要 Yunzai 侧安装 catstail-yunzai-mcp 并配置 Token。
-version: 0.1.1
+  需要 Yunzai 侧安装 catstail-yunzai-mcp 并配置 Token；体力/原石/剧诗需用户自行 #扫码登陆，
+  表情能力需 Yunzai 侧开启 features.meme 并安装 meme-plugin。
+version: 0.2.0
 author: catstail
 repo: https://github.com/zsllsx/astrbot_plugin_catstail_yunzai_bridge
 astrbot_version: ">=4.23.1"

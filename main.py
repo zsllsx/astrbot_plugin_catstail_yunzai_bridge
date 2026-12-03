@@ -4,6 +4,7 @@ import asyncio
 import copy
 import hashlib
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,13 @@ SYSTEM_RULES = """【catstail 游戏数据规则】
 7. 工具返回的数值是唯一事实来源；配队/词条建议必须基于这些数值。
 8. 只有用户明确要求"戳一戳/贴表情/发表情包"时才调用群互动工具；一次调用只做一次，被冷却拒绝时如实告知还要等多久，不要连续重试。
 9. 群互动工具里的 qq、group_id、message_id 全部由插件在调用前自动注入真实值，你不需要也无法提供：不要填写、不要编造，更不要因为"没有 message_id"就拒绝调用或让用户重新发消息，直接调用工具即可；只有工具返回消息找不到/已过期这类错误时，才请用户重新发一条。
-10. 用户用别称、简写、错字或称号称呼角色（如“胡淘”“往生堂堂主”）时，先用对应游戏的 yz_*_alias_resolve 确认是哪个角色，再查面板或圣遗物；解析不到就如实说明，不要猜成其他角色。"""
+10. 用户用别称、简写、错字或称号称呼角色（如“胡淘”“往生堂堂主”）时，先用对应游戏的 yz_*_alias_resolve 确认是哪个角色，再查面板或圣遗物；解析不到就如实说明，不要猜成其他角色。
+11. 体力（yz_*_daily_note）、原石/星琼札记（yz_*_primogem_ledger）、剧诗（yz_gs_theater）必须使用用户本人绑定的米游社 Cookie：返回 CK_NOT_BOUND 时，让用户在聊天里直接发送 #扫码登陆 完成绑定后再查；不要说“请提供 UID”，也不要编造体力、原石等数值。
+12. 深渊用 yz_gs_abyss，只能查本期（current）与上期（previous），没有更早档期；剧诗用 yz_gs_theater，支持 current/previous/next/期数/日期。元素限定以返回的 elements 为准：elements 为空或 elements_source=none 时明确说明无法获取，禁止猜测本期/下期元素。
+13. 被 @ 的群友 QQ 已由插件注入到 yz_*_member_profile 的 qqs，直接调用即可批量查面板，不要让用户提供 UID；查本人时 qqs 留空。
+14. 群排行用 yz_*_group_rank：只包含在群里更新过面板的成员，结果为空时说明需要成员先 #更新面板；不要编造名次、分数或排序。
+15. 用户要角色立绘/角色图片时用 yz_*_character_image；不要用面板数据代替，也不要凭空描述立绘内容。
+16. 表情：找表情用 yz_meme_search，问用法/参数格式用 yz_meme_info，制作表情用 yz_meme_make。本条消息或引用图片的地址已由插件注入 images；被 @ 的人与发送者的 QQ 已注入 qq/qqs，需要头像的表情会自动用他们的头像补图，所以用户只 @ 人时直接调用即可，不要先要求用户发图。表情工具未注册就说明该功能未开启，不要编造表情 key、参数或成品效果。"""
 
 # 语料工具按数据注册：Yunzai 侧没导入语料就整组不注册，规则也要跟着条件追加，
 # 否则模型会去调用不存在的工具。
@@ -41,12 +48,58 @@ LORE_RULES = """【剧情与语音语料规则】
 - 检索为空就如实说没有，禁止用自身记忆补全剧情、台词或出处；语料覆盖范围与版本以 yz_lore_sources 为准。"""
 
 # 用于把 yz_<game>_* 工具名折叠成一行提示，避免 20+ 个工具名把系统提示词撑长
-GAME_SEGMENTS = ("gs", "sr", "zzz")
+GAME_SEGMENTS = ("gs", "sr", "zzz", "meme")
 LORE_TOOL_HINTS = ("_lore_", "_voice_", "yz_lore_")
+# 米游社在线查询（需要用户本人绑定 CK）
+ONLINE_TOOL_HINTS = ("_daily_note", "_primogem_ledger", "_abyss", "_theater")
+# 角色图片、群友面板、群排行
+IMAGE_TOOL_HINTS = ("_character_image",)
+RANK_TOOL_HINTS = ("_member_profile", "_group_rank")
+MEME_TOOL_HINTS = ("yz_meme_",)
+# 用户绑定米游社 Cookie 的指令（Yunzai 侧 genshin 插件提供）
+CK_BIND_HINT = "#扫码登陆"
+# 一次最多注入多少个被 @ 的群友（与 Yunzai 侧 groupProfile.maxMembers 默认值一致）
+MAX_INJECT_MEMBERS = 10
+# 一次最多注入多少张图片（meme 生成接口的常见上限）
+MAX_INJECT_IMAGES = 4
 
 
 def is_lore_tool(name: str) -> bool:
     return name.startswith("yz_") and any(hint in name for hint in LORE_TOOL_HINTS)
+
+
+def is_online_tool(name: str) -> bool:
+    return name.startswith("yz_") and any(hint in name for hint in ONLINE_TOOL_HINTS)
+
+
+def is_image_tool(name: str) -> bool:
+    return name.startswith("yz_") and any(hint in name for hint in IMAGE_TOOL_HINTS)
+
+
+def is_rank_tool(name: str) -> bool:
+    return name.startswith("yz_") and any(hint in name for hint in RANK_TOOL_HINTS)
+
+
+def is_meme_tool(name: str) -> bool:
+    return name.startswith(MEME_TOOL_HINTS[0])
+
+
+def _component_kind(comp: Any) -> str:
+    """消息段类型名：兼容 ComponentType 枚举与普通字符串。"""
+    kind = getattr(comp, "type", "")
+    return str(getattr(kind, "value", kind) or "")
+
+
+def _is_at(comp: Any) -> bool:
+    return _component_kind(comp) == "At" or type(comp).__name__ in ("At", "AtAll")
+
+
+def _is_image(comp: Any) -> bool:
+    return _component_kind(comp) == "Image" or type(comp).__name__ == "Image"
+
+
+def _is_reply(comp: Any) -> bool:
+    return _component_kind(comp) == "Reply" or type(comp).__name__ == "Reply"
 
 
 def _on_plugin_loaded():
@@ -73,6 +126,7 @@ class CatstailYunzaiBridge(Star):
         self._last_success: float | None = None
         self._last_resync: float = 0.0
         self._warned_loopback: bool = False
+        self._warned_image: bool = False
         self._manifest: dict[str, Any] | None = None
         self._tools_cache: tuple[float, list[str]] | None = None
 
@@ -837,7 +891,8 @@ class CatstailYunzaiBridge(Star):
     ) -> None:
         """把模型无法得知的真实上下文注入工具参数。
 
-        qq 用于确认查询对象与操作发起人，group_id/message_id 供群互动工具使用。
+        qq 用于确认查询对象与操作发起人，group_id/message_id 供群互动工具使用；
+        qqs 是被 @ 的群友（批量查面板），images 是本条/引用消息里的图片地址（表情制作）。
         只注入工具声明过的参数，避免给严格校验参数的服务端塞多余字段。
         """
         if not bool(self._get("inject_identity", True)):
@@ -895,9 +950,193 @@ class CatstailYunzaiBridge(Star):
             # 拿不到真实消息 ID 时清掉模型的编造值，让服务端返回明确的“缺少 message_id”
             tool_args.pop("message_id", None)
 
+        # 被 @ 的群友 QQ：模型从纯文本里读可能漏人或看错，以消息段为准再合并模型给的值
+        if accepts("qqs") and bool(self._get("inject_mentions", True)):
+            mentions = self._mentioned_qqs(event)
+            merged: list[str] = []
+            for qq in mentions + self._qq_list(tool_args.get("qqs")):
+                if qq not in merged:
+                    merged.append(qq)
+            merged = merged[:MAX_INJECT_MEMBERS]
+            if merged:
+                tool_args["qqs"] = merged
+                if mentions:
+                    injected.append(f"qqs({len(mentions)})")
+            else:
+                # 非 QQ 平台取不到 @ 时，清掉模型可能编造的 qqs
+                tool_args.pop("qqs", None)
+
+        # 图片地址：QQ 图片段通常带 http url，直接注入给 meme 生成用；只认 http(s)
+        if accepts("images") and bool(self._get("inject_images", True)):
+            urls = await self._image_urls(event)
+            merged_urls: list[str] = []
+            for url in urls + self._str_list(tool_args.get("images")):
+                if url not in merged_urls:
+                    merged_urls.append(url)
+            merged_urls = merged_urls[:MAX_INJECT_IMAGES]
+            if merged_urls:
+                tool_args["images"] = merged_urls
+                if urls:
+                    injected.append(f"images({len(urls)})")
+            else:
+                tool_args.pop("images", None)
+                if not urls and self._has_image_component(event) and not self._warned_image:
+                    self._warned_image = True
+                    self.logger.warning(
+                        "消息里有图片，但没能转成可访问地址：组件没有 http url，"
+                        "文件服务也未注册成功。请配置 AstrBot 的 callback_api_base，"
+                        "或在本插件配置 image_public_base 指向 Yunzai 能访问的 AstrBot 地址"
+                    )
+
         if injected:
             shown = [("qq=" + sender[:4] + "***") if key == "qq" else key for key in injected]
             self.logger.debug(f"{name}: 注入 {', '.join(shown)}")
+
+    @staticmethod
+    def _components(event: AstrMessageEvent) -> list[Any]:
+        """当前消息的消息段列表（不同适配器/AstrBot 版本字段名不一致）。"""
+        getter = getattr(event, "get_messages", None)
+        comps = None
+        if callable(getter):
+            try:
+                comps = getter()
+            except Exception:
+                comps = None
+        if comps is None:
+            comps = getattr(getattr(event, "message_obj", None), "message", None)
+        return comps if isinstance(comps, list) else []
+
+    def _mentioned_qqs(self, event: AstrMessageEvent) -> list[str]:
+        """消息里被 @ 的群友 QQ，排除机器人自己与 @全体成员。"""
+        self_id = str(
+            getattr(getattr(event, "message_obj", None), "self_id", "") or ""
+        ).strip()
+        out: list[str] = []
+        for comp in self._components(event):
+            if not _is_at(comp):
+                continue
+            value = str(getattr(comp, "qq", "") or "").strip()
+            if not value.isdigit():
+                continue
+            if self_id and value == self_id:
+                continue
+            if value not in out:
+                out.append(value)
+        return out[:MAX_INJECT_MEMBERS]
+
+    def _image_public_base(self) -> str:
+        """Yunzai 侧访问 AstrBot 的地址（用于 /api/file/<token>）。
+
+        优先 `image_public_base`，其次 AstrBot 的 `callback_api_base`，
+        最后退到 `http://127.0.0.1:<dashboard 端口>`——Yunzai 与 AstrBot 同机时可用。
+        """
+        configured = str(self._get("image_public_base", "")).strip().rstrip("/")
+        if configured:
+            return configured
+        try:
+            from astrbot.core import astrbot_config
+        except Exception:
+            return ""
+        try:
+            callback = str(astrbot_config.get("callback_api_base", "") or "").strip().rstrip("/")
+            if callback:
+                return callback
+            dashboard = astrbot_config.get("dashboard", {}) or {}
+            port = dashboard.get("port") or 6185
+            return f"http://127.0.0.1:{port}"
+        except Exception:
+            return ""
+
+    async def _file_service_url(self, comp: Any) -> str:
+        """把消息段图片登记到 AstrBot 文件服务，换成 Yunzai 能下载的 URL。
+
+        AstrBot 的 `GET /api/file/<token>` 不走鉴权，且 dashboard 端口在宿主机上通常已发布；
+        这样即使平台只给了本地路径（没有 http url），Yunzai 也能取到图片。
+        """
+        url = str(getattr(comp, "url", "") or "").strip()
+        source = url or str(getattr(comp, "file", "") or "").strip()
+        if not source:
+            return ""
+        base = self._image_public_base()
+        convert = getattr(comp, "convert_to_file_path", None)
+        if not base or not callable(convert):
+            return ""
+        try:
+            from astrbot.core import file_token_service
+        except Exception as exc:
+            self.logger.debug(f"文件服务不可用: {exc}")
+            return ""
+        try:
+            path = await asyncio.wait_for(
+                convert(), timeout=self._as_int("image_timeout", 15, 3, 60)
+            )
+            token = await file_token_service.register_file(
+                path, timeout=900, single_use=False
+            )
+        except Exception as exc:
+            self.logger.debug(f"图片转存失败: {exc}")
+            return ""
+        if not token:
+            return ""
+        return f"{base}/api/file/{token}"
+
+    async def _take_image(self, comp: Any, out: list[str]) -> None:
+        if len(out) >= MAX_INJECT_IMAGES or not _is_image(comp):
+            return
+        url = str(getattr(comp, "url", "") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            alt = str(getattr(comp, "file", "") or "").strip()
+            url = alt if alt.startswith(("http://", "https://")) else ""
+        if not url and bool(self._get("image_file_service", True)):
+            url = await self._file_service_url(comp)
+        if url and url not in out:
+            out.append(url)
+
+    async def _image_urls(self, event: AstrMessageEvent) -> list[str]:
+        """本条消息与引用消息里可让 Yunzai 下载的图片地址（http/https）。
+
+        平台给的 http url 直接用；没有时用 AstrBot 文件服务转成 `/api/file/<token>`。
+        本地路径、`file://` 一律不下发，否则 Yunzai 只会拿到一个下载失败的地址。
+        """
+        out: list[str] = []
+        for comp in self._components(event):
+            await self._take_image(comp, out)
+            if not _is_reply(comp):
+                continue
+            for sub in getattr(comp, "chain", None) or []:
+                await self._take_image(sub, out)
+        return out
+
+    def _has_image_component(self, event: AstrMessageEvent) -> bool:
+        for comp in self._components(event):
+            if _is_image(comp):
+                return True
+            if _is_reply(comp) and any(
+                _is_image(sub) for sub in (getattr(comp, "chain", None) or [])
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _str_list(value: Any) -> list[str]:
+        """把 str / list 参数归一成去重后的字符串列表。"""
+        if isinstance(value, (list, tuple)):
+            items = value
+        elif isinstance(value, str):
+            items = re.split(r"[,\s，、;；]+", value)
+        else:
+            return []
+        out: list[str] = []
+        for item in items:
+            text = str(item or "").strip()
+            if text and text not in out:
+                out.append(text)
+        return out
+
+    @classmethod
+    def _qq_list(cls, value: Any) -> list[str]:
+        """只保留纯数字的 QQ。"""
+        return [item for item in cls._str_list(value) if item.isdigit()]
 
     @staticmethod
     def _safe_str(getter: Any) -> str:
@@ -1131,6 +1370,36 @@ class CatstailYunzaiBridge(Star):
             if lore_tools
             else "语料: 未注册（Yunzai 侧未导入 data/lore）"
         )
+        online_tools = [name for name in tools if is_online_tool(name)]
+        lines.append(
+            f"在线: {len(online_tools)} 个工具（体力/原石/深渊/剧诗，需用户 {CK_BIND_HINT}）"
+            if online_tools
+            else "在线: 未注册（Yunzai 侧 features.mys 或 mys.enabled 关闭）"
+        )
+        meme_tools = [name for name in tools if is_meme_tool(name)]
+        lines.append(
+            f"表情: {len(meme_tools)} 个工具"
+            if meme_tools
+            else "表情: 未开启（Yunzai 侧 features.meme=false）"
+        )
+        image_tools = [name for name in tools if is_image_tool(name)]
+        profile_tools = [name for name in tools if "_member_profile" in name]
+        rank_tools = [name for name in tools if "_group_rank" in name]
+        if image_tools or profile_tools or rank_tools:
+            lines.append(
+                f"扩展: 角色图片 {len(image_tools)} / 群友面板 {len(profile_tools)}"
+                f" / 群排行 {len(rank_tools)} 个工具"
+            )
+        lines.append(
+            "注入: 身份={} / @群友={} / 图片={}".format(
+                "开" if bool(self._get("inject_identity", True)) else "关",
+                "开" if bool(self._get("inject_mentions", True)) else "关",
+                "开" if bool(self._get("inject_images", True)) else "关",
+            )
+        )
+        if bool(self._get("inject_images", True)):
+            backend = "文件服务" if bool(self._get("image_file_service", True)) else "仅平台 URL"
+            lines.append(f"图片回传: {backend}（{self._image_public_base() or '未配置可达地址'}）")
 
         if self._manifest:
             lines.append(

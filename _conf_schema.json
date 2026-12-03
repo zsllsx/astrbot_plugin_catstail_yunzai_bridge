@@ -40,6 +40,26 @@
     "description": "调用 yz_* 工具前注入当前 QQ、群号与消息 ID（只注入工具声明过的参数）",
     "default": true
   },
+  "inject_mentions": {
+    "type": "bool",
+    "description": "把消息里被 @ 的群友 QQ 注入 qqs，供 yz_*_member_profile 批量查面板（受 inject_identity 总开关控制）",
+    "default": true
+  },
+  "inject_images": {
+    "type": "bool",
+    "description": "把本条消息与引用消息里的图片地址注入 images，供 yz_meme_make 制作表情（受 inject_identity 总开关控制）",
+    "default": true
+  },
+  "image_file_service": {
+    "type": "bool",
+    "description": "图片没有 http 地址时，转存到 AstrBot 文件服务（/api/file/<token>）再交给 Yunzai 下载；关闭后只能依赖平台给的图片 URL",
+    "default": true
+  },
+  "image_public_base": {
+    "type": "string",
+    "description": "Yunzai 侧访问 AstrBot 的地址，用于拼接 /api/file/<token>；留空时用 AstrBot 的 callback_api_base，再退到 http://127.0.0.1:<dashboard 端口>",
+    "default": ""
+  },
   "inject_prompt": {
     "type": "bool",
     "description": "向系统提示词追加游戏数据使用规则",

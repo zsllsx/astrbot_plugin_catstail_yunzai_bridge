@@ -38,11 +38,42 @@ Yunzai 侧新增 5 个语料工具（`yz_<game>_lore_search` / `lore_entry` / `v
 2. `skills/game-data-advisor/SKILL.md`：意图表补语料工具，补语料差异与禁止项。
 3. `README.md` / `metadata.yaml`：工具数、前置条件（需先导入语料）、排障与功能描述同步。
 
+### 已完成：对接 Yunzai 侧在线查询 / 图片 / 排行 / 表情（2026-12-03）
+
+Yunzai 侧 `catstail-yunzai-mcp` 新增 15 个工具（体力、原石札记、深渊、剧诗、角色图片、群友面板、群排行、表情搜索/用法/制作），本插件同步：
+
+1. `main.py`
+   - `SYSTEM_RULES` 追加 11–16 条：米游社 CK（`#扫码登陆`）、深渊只有本期/上期、剧诗元素不得猜、@ 群友查面板、群排行空结果话术、角色图片、表情。
+   - 新增分类判定 `is_online_tool` / `is_image_tool` / `is_rank_tool` / `is_meme_tool`，`GAME_SEGMENTS` 增加 `meme`（提示词折叠成 `yz_meme_*: search/info/make`）。
+   - `inject_identity` 增加两类注入：`qqs`（消息里被 @ 的群友，排除机器人自身与 @全体，上限 10，与模型给的值合并）与 `images`（本条 + 引用消息中的 http(s) 图片，上限 4）。
+   - `/yz_mcp status` 增加「在线 / 表情 / 扩展（图片·面板·排行）」与「注入: 身份/@群友/图片」。
+2. `_conf_schema.json`：新增 `inject_mentions`、`inject_images`（都受 `inject_identity` 总开关控制）。
+3. `skills/game-data-advisor/SKILL.md`：意图表补 8 行；新增在线查询差异、群友面板/群排行、角色图片小节；禁止项补“编造体力/原石/排行/表情”。
+4. `README.md` / `metadata.yaml`：功能、前置条件（CK、meme-plugin）、配置表、注入规则、工作流程、排障、兼容性同步；版本 0.2.0。
+
+### 已完成：修复表情取图 + 头像兜底（2026-12-03 下午）
+
+现象：`yz_meme_make` 参数里从来没有 `images`，引用图片做表情一直报“需要 1 张图片”。
+
+原因：
+1. 平台消息段只给了本地路径/`file://`（没有 http url），插件按“只认 http(s)”直接跳过，等于没注入；
+2. Yunzai 侧 `express.json()` 默认 100kb，**base64 塞进工具参数会 413**，所以只能走 URL，不能走 data URI。
+
+修复：
+- `main.py` 的 `_image_urls` 改为 async：先取组件 `url`/`file` 的 http 地址，没有就 `convert_to_file_path()` + `file_token_service.register_file(path, timeout=900, single_use=False)`，拼 `${image_public_base}/api/file/<token>`（AstrBot 该路由免鉴权，token 15 分钟）；
+- 地址优先级：`image_public_base` > AstrBot `callback_api_base` > `http://127.0.0.1:<dashboard 端口>`；拿不到时只告警一次（`_warned_image`）；
+- `/yz_mcp status` 增加「图片回传: 文件服务/仅平台 URL（base）」；
+- 配置新增 `image_file_service`、`image_public_base`。
+
+同时（Yunzai 侧）`yz_meme_make` 增加 `qqs` / `avatar_source`：图片不足时用 QQ 头像补图（@ 的人在前、发送者兜底，走 `q1.qlogo.cn`），所以「@ 某人做个表情」不再需要用户发截图。
+
 ### 待办 / 可继续做
 
 - [ ] 语义（向量）召回：目前依赖 Yunzai 侧 BM25，本插件无需改动。
 - [ ] 语料工具的调用失败话术：被限流 / 语料缺失时引导用户说什么，可在 `LORE_RULES` 继续细化。
 - [x] 把本文件纳入版本管理（2026-11-26 已随仓库初始化提交）。
+- [ ] 剧诗元素提醒：Yunzai 侧没有配置 `abyss.combatElements` 时，可在 status 里提示管理员补配置。
+- [ ] 图片注入只认 http(s)：部分适配器只给本地路径，可考虑调用 `Image.register_to_file_service()` 换成可访问 URL（需要 `callback_api_base`）。
 
 ## 开发流程
 
@@ -75,6 +106,12 @@ skills/game-data-advisor/SKILL.md   # 随插件分发的 Skill
 ## 约定与坑
 
 - **身份注入**：`inject_identity` 只写入工具 schema 里声明过的参数；工具拿不到参数定义时退回只注入 `qq`。
+- **@ 群友注入**（2026-12-03）：`qqs` 以消息段 `At` 为准（排除 `self_id` 与 `qq=all`），再与模型给的值合并去重，上限 10（对齐 Yunzai `groupProfile.maxMembers`）。只能覆盖本服务工具，别给其他插件的 `yz_*` 塞参数。
+- **图片注入**（2026-12-03）：只注入 http/https（Yunzai 侧按 URL 下载），来源是本条消息 + `Reply.chain`（引用消息），上限 4（对齐 Yunzai `meme.maxImages`）。组件没有 http url 时走 AstrBot 文件服务转存；两者都失败就不下发，也不要让模型编造地址。
+- **不要用 base64 传图**：Yunzai 的 `express.json()` 默认 100kb，data URI 会直接 413；跨服务传图只能给 URL（文件服务 `/api/file/<token>` 或平台 URL）。
+- **文件服务**：`file_token_service.register_file(path, timeout=900, single_use=False)`，token 过期后链接失效，所以下载要趁早（注入即用，无需缓存图片）。
+- **头像**：`qq`/`qqs` 注入后由 Yunzai 直接拉 `q1.qlogo.cn`，与本插件无关；不要在桥接侧下载头像再传。
+- **CK 提示话术**：体力/原石/剧诗未绑定时一律引导 `#扫码登陆`（Yunzai 侧 genshin 插件指令），不要说“请提供 UID”。
 - **自更新**（2026-11-26）：`/yz_mcp update` = fetch → 对比 → `merge --ff-only` → `restart_process` 自动重启。容器镜像**没有 ssh 客户端**，而 origin 是 SSH 地址，所以必须能回退到 HTTPS（`_https_fallback`），否则 fetch 一定失败。插件目录是 bind mount，容器内 merge 等于改宿主机工作区。
 - **注入优先级**（2026-11-26）：`qq` / `message_id` 强制覆盖模型填的值（模型不可能知道，编造即串号或贴错消息）；`group_id` 仅在模型给的**不是纯数字**或缺失时覆盖，纯数字保留（允许显式操作其他群）。拿不到真实 `message_id` 时主动清空模型值，让服务端返回“缺少 message_id”，而不是让它贴到随机消息上。
 - **`message_id` 在 Yunzai 侧 schema 必须是 optional**：声明为 required 时模型无法提供，会直接拒绝调用工具并回复“没有 message_id”，用户侧表现为贴表情不可用。
@@ -87,9 +124,18 @@ skills/game-data-advisor/SKILL.md   # 随插件分发的 Skill
 
 ## 验证清单
 
-- [ ] `/yz_mcp status`：显示“连接: 已连接”，工具数 14（`gs` 全套 + 语料）或 9（未导入语料）。
-- [ ] `/yz_mcp tools`：能看到 `yz_gs_lore_search` / `yz_gs_voice_line` / `yz_lore_sources`。
+- [ ] `/yz_mcp status`：显示“连接: 已连接”，并分行显示 数据/语料/在线/表情/扩展 的工具数（未开的能力显示未注册原因）。
+- [ ] `/yz_mcp tools`：能看到 `yz_gs_lore_search` / `yz_gs_voice_line` / `yz_lore_sources`，以及 `yz_gs_daily_note` / `yz_gs_abyss` / `yz_gs_character_image` / `yz_gs_group_rank`；开了 `features.meme` 还有 `yz_meme_search`。
 - [ ] 群聊“胡桃的语音都有哪些？”→ 走 `voice_list`，返回标题而非编造台词。
 - [ ] 群聊“可莉传说任务第三幕的逐句对白”→ 明确说没有该语料，不编造。
 - [ ] 群聊给 `uid` 查群友面板可用；不填 `qq`/`uid` 查本人由插件注入。
+- [ ] 群聊“@A @B 的面板”→ `yz_*_member_profile` 的 `qqs` 含两个 QQ（日志 debug: `注入 qqs(2)`）。
+- [ ] 群聊“我还剩多少体力”→ 未绑 CK 时提示发 `#扫码登陆`；绑了则返回真实体力。
+- [ ] 群聊“这期剧诗什么元素”→ 有 `elements` 才回答，`elements_source=none` 时说明无法获取。
+- [ ] 群聊“看下群里的胡桃排行”→ 走 `yz_gs_group_rank`；无记录时提示 `#更新面板`。
+- [ ] 群聊“来张胡桃的图”→ 走 `yz_gs_character_image` 并收到图片。
+- [ ] 群聊“帮我做个xx表情”（引用图片）→ `yz_meme_make` 的 `images` 带上了 URL（`/api/file/...` 或平台 URL）；未开 `features.meme` 时说功能未开启。
+- [ ] 群聊“@某人 射一下”→ `yz_meme_make` 参数含 `qqs`，返回 `avatars` 里有该 QQ，群里收到成品图。
+- [ ] 群聊“用我的头像做个xx”→ `avatar_source=sender` 或 `auto` 兜底，返回 `avatars=[自己QQ]`。
+- [ ] `/yz_mcp status` 的「图片回传」显示的地址，用浏览器或 `curl` 能取到一张图（token 未过期时）。
 - [ ] 重启容器后 AstrBot 日志出现 `MCP 已连接: catstail-yunzai, tools=N`。
