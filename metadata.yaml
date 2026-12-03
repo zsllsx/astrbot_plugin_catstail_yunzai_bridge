@@ -6,12 +6,15 @@ desc: |
   圣遗物、练度、活动、体力、原石、深渊、剧诗、群排行、角色图片、表情包，
   以及角色故事、语音台词、图鉴与考据语料提供给 AstrBot 的 AI 使用。
 
-  插件会在启动时自动写入/更新 MCP 配置，并在调用 yz_* 工具前注入当前 QQ、群号、消息 ID，
+  插件会在启动时自动写入/更新 MCP 配置，并在调用 yz_* 工具前注入当前 QQ、群号、消息 ID、机器人账号，
   以及被 @ 群友的 QQ 与消息里的图片地址，避免模型询问 UID、串号或漏图；同时提供固定提示词与 Skill，
   约束“先查数据再回答”。
 
+  猫尾互动（features.cat）：群禁言（仅管理员配置的群）、小号发言（自动排除当前账号、双层限频）、
+  群资料/公告/文件/成员/管理员查询；图片类工具返回图片内容，由 AstrBot 侧发送。
+
   需要 Yunzai 侧安装 catstail-yunzai-mcp 并配置 Token；体力/原石/剧诗需用户自行 #扫码登陆，
-  表情能力需 Yunzai 侧开启 features.meme 并安装 meme-plugin。
+  表情能力需 Yunzai 侧开启 features.meme 并安装 meme-plugin，猫尾互动需 features.cat。
 version: 0.2.0
 author: catstail
 repo: https://github.com/zsllsx/astrbot_plugin_catstail_yunzai_bridge

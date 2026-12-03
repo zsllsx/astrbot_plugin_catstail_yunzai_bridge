@@ -80,6 +80,15 @@ Yunzai 侧 `catstail-yunzai-mcp` 新增 15 个工具（体力、原石札记、�
 3. 提示词：第 8 条放开表情包（可以主动用），第 16 条说明工具返回的是图片本身；`MEDIA_RULES` 明确“拿到图片必须立刻调用 `send_message_to_user` 发出，且只发一次”。
 4. 按需求**不做**兜底开关（`media_delivery: client|yunzai`）；`yz_group_poke` / `yz_group_reaction` 仍是 Yunzai 执行（动作类没有可返回的内容）。
 
+### 已完成：猫尾互动功能集（2026-12-03 晚）
+
+新增 Yunzai 侧 `features.cat` 能力组（默认关闭）与本插件配套注入/规则：
+
+1. Yunzai `features.cat: true` 注册 8 个工具：`yz_cat_mute`（表内 `enabled()` 依赖 `cat.mute.groups`，没配群就不注册）、`yz_cat_speak`、`yz_cat_bots`、`yz_cat_group_info` / `announce` / `files` / `member` / `admins`。禁言时长按 `min/maxDurationMs` 截断，群主/管理员拒绝，群号不在白名单返回 `FORBIDDEN`；小号发言排除 `bot_id` 自身，按最久未用轮换，双层计数器（短 3/60s、长 12/30min）限频。
+2. `manifest.cat` 暴露 `muteGroups` / `muteMinSeconds` / `muteMaxSeconds` / `speak`，供本插件做注入与提示词。
+3. 本插件：`is_cat_tool()` / `is_mute_tool()`；`bot_id` 注入（`get_self_id()`）；禁言群前置判断（未开启不注入 `group_id`）；`CAT_RULES` 条件追加（禁言判断与时长参考、小号不认亲、群资料不编造、不泄露 bot_id）；`/yz_mcp status` 增加「猫尾互动: N 个工具 / 禁言群 M 个」。
+4. 文档：两边 README、`config.example.yaml`、锅巴字段、本文件与 SKILL 同步。
+
 ### 待办 / 可继续做
 
 - [ ] 语义（向量）召回：目前依赖 Yunzai 侧 BM25，本插件无需改动。
@@ -125,6 +134,8 @@ skills/game-data-advisor/SKILL.md   # 随插件分发的 Skill
 - **文件服务**：`file_token_service.register_file(path, timeout=900, single_use=False)`，token 过期后链接失效，所以下载要趁早（注入即用，无需缓存图片）。
 - **头像**：`qq`/`qqs` 注入后由 Yunzai 直接拉 `q1.qlogo.cn`，与本插件无关；不要在桥接侧下载头像再传。
 - **图片投递**（2026-12-03 晚）：`yz_*_character_image`、`yz_meme_make`、`yz_sticker_send` 是 `kind: media`，**不注入 `group_id`**（`is_client_media_tool()`），让 Yunzai 把图片作为工具结果返回，再由 AstrBot 的 `send_message_to_user` 发出。谁收到消息就由谁发，多 bot 不会串号；注入的 `qq` 只用于限流/头像。`poke`/`reaction` 仍然由 Yunzai 执行（动作类没有可返回的内容）。
+- **猫尾互动**（2026-12-03 晚）：`yz_cat_*` 由 Yunzai `features.cat` 整组注册（默认关）。`bot_id` = `get_self_id()`，强制注入：禁言/戳一戳/贴表情用该账号执行，`yz_cat_speak` 用它**排除自身**（缺 `bot_id` 会直接报 DISABLED，防止用自己的号冒充小号），`yz_cat_bots` / `yz_cat_group_info` / `yz_cat_member` / `yz_cat_admins` 也声明了 `bot_id`（查自己身份、调用对应适配器）。禁言还有前置：从 `manifest.cat.muteGroups` 判断当前群是否已开启，未开启就不注入 `group_id`（Yunzai 也会再校验一次）。限频都在 Yunzai 侧（禁言冷却、小号双计数器），本插件不重复限流。
+- **自身身份不能猜**（2026-12-03）：`yz_cat_group_info` 的 `self.role` 是唯一依据；为空时让模型回答"查不到自己的群身份"，`CAT_RULES` 第 7 条已明确禁止"我只是普通群员/没有管理权限"这类臆断。
 - **CK 提示话术**：体力/原石/剧诗未绑定时一律引导 `#扫码登陆`（Yunzai 侧 genshin 插件指令），不要说“请提供 UID”。
 - **自更新**（2026-11-26）：`/yz_mcp update` = fetch → 对比 → `merge --ff-only` → `restart_process` 自动重启。容器镜像**没有 ssh 客户端**，而 origin 是 SSH 地址，所以必须能回退到 HTTPS（`_https_fallback`），否则 fetch 一定失败。插件目录是 bind mount，容器内 merge 等于改宿主机工作区。
 - **注入优先级**（2026-11-26）：`qq` / `message_id` 强制覆盖模型填的值（模型不可能知道，编造即串号或贴错消息）；`group_id` 仅在模型给的**不是纯数字**或缺失时覆盖，纯数字保留（允许显式操作其他群）。拿不到真实 `message_id` 时主动清空模型值，让服务端返回“缺少 message_id”，而不是让它贴到随机消息上。
@@ -149,6 +160,9 @@ skills/game-data-advisor/SKILL.md   # 随插件分发的 Skill
 - [ ] 群聊“看下群里的胡桃排行”→ 走 `yz_gs_group_rank`；无记录时提示 `#更新面板`。
 - [ ] 群聊“来张胡桃的图”→ 走 `yz_gs_character_image`，工具结果里是图片（不带 `group_id`），图片由当前账号发出。
 - [ ] 多 bot 账号同时在线：在 A 号发“来张胡桃的图”“发个表情包”→ 图片从 **A 号** 发出，不会从 B 号发出。
+- [ ] 开了 `features.cat` 且配了 `cat.mute.groups`：在名单群里说“把 @某人 禁言 10 分钟”→ 走 `yz_cat_mute`，实际时长按配置截断；不在名单的群直接拒绝。
+- [ ] 说“让小号说句话”→ 走 `yz_cat_speak`，发言账号**不是**当前号；连说几句会被双计数器拦住。
+- [ ] 问“群公告/群文件/管理员”→ 走对应 `yz_cat_*`，读不到时如实说没有。
 - [ ] 群聊“帮我做个xx表情”（引用图片）→ `yz_meme_make` 的 `images` 带上了 URL（`/api/file/...` 或平台 URL）；未开 `features.meme` 时说功能未开启。
 - [ ] 群聊“@某人 射一下”→ `yz_meme_make` 参数含 `qqs`，返回 `avatars` 里有该 QQ，群里收到成品图。
 - [ ] 群聊“用我的头像做个xx”→ `avatar_source=sender` 或 `auto` 兜底，返回 `avatars=[自己QQ]`。

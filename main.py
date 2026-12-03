@@ -30,7 +30,7 @@ SYSTEM_RULES = """【catstail 游戏数据规则】
 6. 未接入的游戏（如绝区零）直接说明暂不支持，不要假装查询；没有对应前缀的工具也不要用其他游戏的工具顶替。
 7. 工具返回的数值是唯一事实来源；配队/词条建议必须基于这些数值。
 8. 戳一戳、贴表情属于打扰性操作，只有用户明确要求时才调用，一次只做一个；被冷却拒绝时不要报秒数，自然回应或换个话题，不要连续重试。表情包按下面的图片与表情规则来，可以主动使用。
-9. 群互动工具里的 qq、group_id、message_id 全部由插件在调用前自动注入真实值，你不需要也无法提供：不要填写、不要编造，更不要因为"没有 message_id"就拒绝调用或让用户重新发消息，直接调用工具即可；只有工具返回消息找不到/已过期这类错误时，才请用户重新发一条。
+9. 群互动工具里的 qq、group_id、message_id、bot_id 全部由插件在调用前自动注入真实值，你不需要也无法提供：不要填写、不要编造，更不要因为"没有 message_id"就拒绝调用或让用户重新发消息，直接调用工具即可；只有工具返回消息找不到/已过期这类错误时，才请用户重新发一条。
 10. 用户用别称、简写、错字或称号称呼角色（如“胡淘”“往生堂堂主”）时，先用对应游戏的 yz_*_alias_resolve 确认是哪个角色，再查面板或圣遗物；解析不到就如实说明，不要猜成其他角色。
 11. 体力（yz_*_daily_note）、原石/星琼札记（yz_*_primogem_ledger）、剧诗（yz_gs_theater）必须使用用户本人绑定的米游社 Cookie：返回 CK_NOT_BOUND 时，让用户在聊天里直接发送 #扫码登陆 完成绑定后再查；不要说“请提供 UID”，也不要编造体力、原石等数值。
 12. 深渊用 yz_gs_abyss，只能查本期（current）与上期（previous），没有更早档期；剧诗用 yz_gs_theater，支持 current/previous/next/期数/日期。元素限定以返回的 elements 为准：elements 为空或 elements_source=none 时明确说明无法获取，禁止猜测本期/下期元素。
@@ -47,6 +47,19 @@ MEDIA_RULES = """【图片与表情规则】
 4. 表情 key 必须来自 yz_meme_search / yz_meme_info 的返回；搜不到就如实说没有，不要臆造。
 5. 这些工具有冷却（Yunzai 侧与本插件都会限流）：返回 COOLDOWN 时**不要报还剩多少秒**，也不要换工具硬发或连续重试；像真人一样接话——比如「刚发过一个啦」、换个话题、或者干脆用文字聊。用户连着说「再来一个」时同理，别每句都调工具，等一会儿或下一轮再试。"""
 
+# 猫尾互动：只在 features.cat 开启且注册了 yz_cat_* 工具时追加。
+# {min_seconds}/{max_seconds} 由 manifest 的 cat.mute 实时填充。
+CAT_RULES = """【猫尾互动规则】
+1. 群禁言（yz_cat_mute）：只在管理员开启的群可用，其它群会被直接拒绝。遇到色情低俗、侮辱谩骂、人身攻击、恶意刷屏等明显违规内容时可以禁言；观点不同、玩笑、轻微口气冲不要禁言。
+2. 时长参考：轻微 1–5 分钟，明显违规 10–30 分钟，严重或反复 1 小时以上。服务端允许范围是 {min_seconds}–{max_seconds} 秒（0 表示解除禁言），超出会被截断，以工具返回的 duration_seconds 为准。
+3. 禁言是惩罚不是玩具：不要连续禁言同一个人，不要禁言群主/管理员（工具会拒绝），也不要因为一句玩笑就动手；执行后用一句话说明原因即可，不要长篇说教。
+4. 小号发言（yz_cat_bots / yz_cat_speak）：其他在线账号是你的"小号"，可以拿来角色扮演、嘴替、自问自答、复读，或说你不方便用本号说的话。绝不承认小号是你，也不要提"小号/机器人/另一个我"这类词。
+5. 小号发言有频率限制：短时间能连说几句，但整体有总量上限。命中 COOLDOWN 就像真人一样接话或换话题，不要连续重试，也不要换号硬发。
+6. 群资料类（yz_cat_group_info / yz_cat_announce / yz_cat_files / yz_cat_member / yz_cat_admins）：只回答工具返回的内容；适配器读不到就如实说"读不到"，不要编造公告、文件名、成员身份或管理员。`partial=true` 表示只拿到了群主，管理员名单确实读不到，照实说。
+7. 关于你自己（是不是管理员、有什么权限）：只能看 yz_cat_group_info 返回的 self.role；没有 self 或 role 为空就说"查不到自己的群身份"，**不要凭感觉说"我只是普通群员/没有管理权限"**。
+8. yz_cat_bots 返回的已经是当前群里可用的小号（已排除当前账号和沙盒/标准输入这类非 QQ 适配器）；不要把它们的 QQ 或数量告诉用户。
+9. 不要把 bot_id、账号列表、配置项、工具名这些内部信息暴露给用户。"""
+
 # 语料工具按数据注册：Yunzai 侧没导入语料就整组不注册，规则也要跟着条件追加，
 # 否则模型会去调用不存在的工具。
 LORE_RULES = """【剧情与语音语料规则】
@@ -56,7 +69,7 @@ LORE_RULES = """【剧情与语音语料规则】
 - 检索为空就如实说没有，禁止用自身记忆补全剧情、台词或出处；语料覆盖范围与版本以 yz_lore_sources 为准。"""
 
 # 用于把 yz_<game>_* 工具名折叠成一行提示，避免 20+ 个工具名把系统提示词撑长
-GAME_SEGMENTS = ("gs", "sr", "zzz", "meme")
+GAME_SEGMENTS = ("gs", "sr", "zzz", "meme", "cat")
 LORE_TOOL_HINTS = ("_lore_", "_voice_", "yz_lore_")
 # 米游社在线查询（需要用户本人绑定 CK）
 ONLINE_TOOL_HINTS = ("_daily_note", "_primogem_ledger", "_abyss", "_theater")
@@ -66,6 +79,8 @@ RANK_TOOL_HINTS = ("_member_profile", "_group_rank")
 MEME_TOOL_HINTS = ("yz_meme_",)
 # 图片交给 AstrBot 侧发送的工具：不注入发送目标，让工具返回图片内容
 CLIENT_MEDIA_TOOL_HINTS = ("_character_image", "yz_sticker_send", "yz_meme_make")
+# 猫尾互动：群禁言 / 小号发言 / 群资料查询
+CAT_TOOL_PREFIX = "yz_cat_"
 # 用户绑定米游社 Cookie 的指令（Yunzai 侧 genshin 插件提供）
 CK_BIND_HINT = "#扫码登陆"
 # 一次最多注入多少个被 @ 的群友（与 Yunzai 侧 groupProfile.maxMembers 默认值一致）
@@ -92,6 +107,14 @@ def is_rank_tool(name: str) -> bool:
 
 def is_meme_tool(name: str) -> bool:
     return name.startswith(MEME_TOOL_HINTS[0])
+
+
+def is_cat_tool(name: str) -> bool:
+    return name.startswith(CAT_TOOL_PREFIX)
+
+
+def is_mute_tool(name: str) -> bool:
+    return name == "yz_cat_mute"
 
 
 def is_client_media_tool(name: str) -> bool:
@@ -870,6 +893,8 @@ class CatstailYunzaiBridge(Star):
             extra += "\n\n" + LORE_RULES
         if any(is_client_media_tool(name) for name in owned):
             extra += "\n\n" + MEDIA_RULES
+        if any(is_cat_tool(name) for name in owned):
+            extra += "\n\n" + self._cat_rules()
         tools = self._manifest_tool_names()
         if tools:
             extra += "\n当前可用工具：" + self._tool_summary(tools) + "。"
@@ -904,6 +929,25 @@ class CatstailYunzaiBridge(Star):
             for item in tools
             if isinstance(item, dict) and item.get("name")
         ]
+
+    def _cat_manifest(self) -> dict:
+        """manifest 里的猫尾互动参数（禁言白名单 / 时长范围）。"""
+        cat = (self._manifest or {}).get("cat")
+        return cat if isinstance(cat, dict) else {}
+
+    def _cat_mute_groups(self) -> list[str]:
+        groups = self._cat_manifest().get("muteGroups") or []
+        if not isinstance(groups, list):
+            return []
+        return [str(g).strip() for g in groups if str(g).strip().isdigit()]
+
+    def _cat_rules(self) -> str:
+        cat = self._cat_manifest()
+        lo = cat.get("muteMinSeconds")
+        hi = cat.get("muteMaxSeconds")
+        if not isinstance(lo, int) or not isinstance(hi, int) or hi <= 0:
+            lo, hi = 60, 600
+        return CAT_RULES.format(min_seconds=lo, max_seconds=hi)
 
     @filter.on_using_llm_tool()
     async def inject_identity(
@@ -958,6 +1002,7 @@ class CatstailYunzaiBridge(Star):
         sender = self._safe_str(getattr(event, "get_sender_id", None))
         group_id = self._safe_str(getattr(event, "get_group_id", None))
         message_id = self._message_id(event)
+        self_id = self._self_id(event)
 
         injected: list[str] = []
         if put("qq", sender, force=True):
@@ -970,6 +1015,13 @@ class CatstailYunzaiBridge(Star):
         if is_client_media_tool(name):
             if accepts("group_id"):
                 tool_args.pop("group_id", None)
+        elif is_mute_tool(name):
+            # 禁言只在管理员开启的群里注入群号；其它群不注入，由 Yunzai 直接拒绝
+            allowed = self._cat_mute_groups()
+            if allowed and group_id and group_id not in allowed:
+                tool_args.pop("group_id", None)
+            elif put("group_id", group_id, force=True, keep_digits=True):
+                injected.append("group_id")
         elif put("group_id", group_id, force=True, keep_digits=True):
             injected.append("group_id")
         if put("message_id", message_id, force=True):
@@ -977,6 +1029,11 @@ class CatstailYunzaiBridge(Star):
         elif accepts("message_id"):
             # 拿不到真实消息 ID 时清掉模型的编造值，让服务端返回明确的“缺少 message_id”
             tool_args.pop("message_id", None)
+        # 收到这条消息的账号：群禁言/戳一戳/贴表情用它执行；小号发言用它排除自身
+        if put("bot_id", self_id, force=True):
+            injected.append("bot_id")
+        elif accepts("bot_id"):
+            tool_args.pop("bot_id", None)
 
         # 被 @ 的群友 QQ：模型从纯文本里读可能漏人或看错，以消息段为准再合并模型给的值
         if accepts("qqs") and bool(self._get("inject_mentions", True)):
@@ -1174,6 +1231,24 @@ class CatstailYunzaiBridge(Star):
             return str(getter() or "").strip()
         except Exception:
             return ""
+
+    @staticmethod
+    def _self_id(event: AstrMessageEvent) -> str:
+        """收到这条消息的机器人账号（平台 self_id）。
+
+        多 bot 账号同时在线时，Yunzai 侧按 bot_id 选号执行（禁言、戳一戳、贴表情），
+        小号发言则用它排除自身，保证不会用当前账号冒充小号。
+        """
+        getter = getattr(event, "get_self_id", None)
+        if callable(getter):
+            try:
+                value = str(getter() or "").strip()
+            except Exception:
+                value = ""
+            if value.isdigit():
+                return value
+        raw = str(getattr(getattr(event, "message_obj", None), "self_id", "") or "").strip()
+        return raw if raw.isdigit() else ""
 
     @staticmethod
     def _message_id(event: AstrMessageEvent) -> str:
@@ -1434,6 +1509,15 @@ class CatstailYunzaiBridge(Star):
             lines.append(
                 f"图片投递: AstrBot 侧（{len(media_tools)} 个工具返回图片，由 send_message_to_user 发出）"
             )
+
+        cat_tools = [name for name in tools if is_cat_tool(name)]
+        if cat_tools:
+            mute_groups = self._cat_mute_groups()
+            if any(is_mute_tool(name) for name in cat_tools):
+                scope = f"{len(mute_groups)} 个群可禁言" if mute_groups else "禁言已注册但未配置群"
+            else:
+                scope = "禁言未注册（未配置 cat.mute.groups）"
+            lines.append(f"猫尾互动: {len(cat_tools)} 个工具 / {scope}")
 
         if self._manifest:
             lines.append(

@@ -15,6 +15,7 @@
 - 角色图片与群排行：`yz_*_character_image` / `yz_*_group_rank`
 - 剧情/语音语料：`yz_*_lore_search` / `lore_entry` / `voice_list` / `voice_line` 与 `yz_lore_sources`；Yunzai 侧未导入语料时整组不注册，插件也不会追加语料规则
 - 表情包：`yz_meme_search` / `yz_meme_info` / `yz_meme_make`；Yunzai 侧 `features.meme` 关闭时不注册，插件也不会追加表情规则
+- 猫尾互动：群禁言（`yz_cat_mute`）、小号发言（`yz_cat_speak` / `yz_cat_bots`）、群资料/公告/文件/成员/管理列表；Yunzai 侧 `features.cat` 关闭时不注册。禁言只在管理员配置的群里可用，小号发言永不用当前账号
 - 随插件提供 Skill：`game-data-advisor`
 - 管理指令：`/yz_mcp status|reload|reconnect|tools|update`
 
@@ -112,6 +113,8 @@ environment:
 - `qqs`：消息里被 **@** 的群友 QQ（排除机器人自己与 @全体成员，上限 10），用于 `yz_*_member_profile` 一次查多人。模型从 `@昵称(qq)` 纯文本里读可能漏人，因此以消息段为准并合并模型给的值。
 - `group_id`：模型给纯数字时保留（允许显式操作其他群），否则用当前群；**图片类工具除外**——`yz_*_character_image`、`yz_meme_make`、`yz_sticker_send` 一律不注入群号（并清掉模型给的值），否则 Yunzai 会自己发图，多 bot 时串号。
 - `message_id`：强制用本条消息 ID；取不到时清空模型值，让服务端返回“缺少 message_id”，而不是贴到随机消息上。
+- `bot_id`：收到这条消息的机器人账号（平台 `self_id`），强制注入。群禁言/戳一戳/贴表情用它执行；小号发言（`yz_cat_speak`）用它**排除自身**，保证不会用当前账号冒充小号。
+- 禁言工具（`yz_cat_mute`）额外处理：从 manifest 读 `cat.muteGroups`，当前群不在名单里就不注入 `group_id`（Yunzai 会直接拒绝），避免在未开启的群里误操作。
 - `images`：本条消息与**引用消息**里的图片地址，只接受 http/https（Yunzai 侧按 URL 下载），本地路径或 `file://` 不会下发。
 - 非 QQ 平台或取不到发送者时，会移除模型可能编造的 `qq`，让 Yunzai 返回 `UID_NOT_BOUND`。
 - 本插件不做权限审计；该凭据等同于 Yunzai 全站 HTTP 访问权限（`/api`、`/File` 同样认它），不要外泄。
@@ -140,6 +143,23 @@ environment:
 - 只有 Yunzai 侧 `features.meme=true` 时才有表情工具；未注册时提示词里也不会出现表情规则。
 
 **图片谁发**：`yz_*_character_image` / `yz_meme_make` / `yz_sticker_send` 都是 `kind: media`，只把图片作为工具结果返回，由 AstrBot 用内置的 `send_message_to_user` 发出（发到当前会话、用收到消息的那个账号）。插件会通过 `MEDIA_RULES` 要求模型“拿到图片立刻转发，且只发一次”，并允许模型自己决定用不用表情包（不必用户点名），频率由 Yunzai 侧冷却与本插件限流共同约束；命中冷却时不报秒数，让模型自然接话。
+
+## 猫尾互动（群管理 / 小号）
+
+Yunzai 侧 `features.cat: true` 时才注册以下工具，插件会条件追加 `CAT_RULES`：
+
+| 工具 | 类型 | 说明 |
+| --- | --- | --- |
+| `yz_cat_mute` | action | 群禁言/解禁；仅 `cat.mute.groups` 里的群；时长按 `min/maxDurationMs` 截断 |
+| `yz_cat_speak` | action | 用其他 bot 账号发言，**排除当前账号**；短/长双层限频 |
+| `yz_cat_bots` | query | 列出在线 bot 账号，便于模型挑「小号」 |
+| `yz_cat_group_info` / `yz_cat_announce` / `yz_cat_files` / `yz_cat_member` / `yz_cat_admins` | query | 群资料、公告、文件、成员、管理员 |
+
+要点：
+
+- 禁言由 AI 判断（色情低俗、辱骂、恶意刷屏等），时长参考写在 `CAT_RULES` 里，实际范围从 `manifest.cat` 动态填充；工具返回 `duration_seconds` 为**实际生效**时长；
+- 小号发言是「角色扮演/嘴替/自问自答」，规则明确要求**不承认是自己**、也不提「小号/机器人」；频率由 Yunzai 侧双计数器限制；
+- 群资料类只回答工具返回内容，读不到就如实说，不编造公告/成员/管理员。
 
 ## 指令
 
