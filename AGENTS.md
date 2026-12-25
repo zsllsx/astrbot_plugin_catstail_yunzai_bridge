@@ -89,6 +89,21 @@ Yunzai 侧 `catstail-yunzai-mcp` 新增 15 个工具（体力、原石札记、�
 3. 本插件：`is_cat_tool()` / `is_mute_tool()`；`bot_id` 注入（`get_self_id()`）；禁言群前置判断（未开启不注入 `group_id`）；`CAT_RULES` 条件追加（禁言判断与时长参考、小号不认亲、群资料不编造、不泄露 bot_id）；`/yz_mcp status` 增加「猫尾互动: N 个工具 / 禁言群 M 个」。
 4. 文档：两边 README、`config.example.yaml`、锅巴字段、本文件与 SKILL 同步。
 
+### 已完成：修复戳一戳私聊串号与账号/场景优先级（2026-12-25）
+
+现象：群聊里要求戳某用户时，可能出现私聊戳（戳到发送者）且用了别的 bot 账号。
+
+原因：
+1. `inject_identity` 对所有工具把 `qq` 强制覆盖为发送者，但 `yz_group_poke` 的 `qq` 是**目标**——模型填的目标被覆盖成发送者，目标丢失；模型未传 `group_id` 时 Yunzai 走 `friend_poke`，表现为私聊戳发送者。
+2. 群聊时 `group_id` 允许模型数字值覆盖当前群、未注入 `scene`，注入缺失/上下文异常时无法区分群聊与私聊。
+3. Yunzai `resolveBot` 在 `bot_id` 不可用时按 `Bot.uin` 顺序退回任意在线账号，`resolveBotForGroup` 没有“优先当前账号 + 优先当前群内账号”的选号逻辑。
+
+修复（桥接侧 + Yunzai 侧同步）：
+- `main.py`：`yz_group_poke` 单独分支：`qq` 按“消息被 @ 人（排除机器人）> 模型非发送者目标 > 发送者”注入；群聊强制覆盖 `group_id` 为当前群并注入 `scene=group`，私聊清空 `group_id` 并注入 `scene=private`；补充 `_event_group_id` / `_event_scene` / `_self_id` 对 `raw_message` 多形态字段的兜底。
+- `lib/yunzai.js`：新增 `resolveBotForGroup(groupId, botId)`，群聊优先自己的账号（在当前群或成员关系未知），其次群内其它账号，最后才兜底；`pokeTarget` 群聊走 `group_poke` 并使用该选号结果，私聊走 `friend_poke`。
+- `tools/interact/poke.js`：schema 增加 optional `scene`；`scene=group` 缺群号直接 `BAD_REQUEST`（绝不静默降级私聊），`scene=private` 清空模型群号；说明补目标/账号/场景优先级。
+- 文档：`docs/mcp/04` §5.1、`05` §3.1、两边 README 与本文件同步。
+
 ### 待办 / 可继续做
 
 - [ ] 语义（向量）召回：目前依赖 Yunzai 侧 BM25，本插件无需改动。
@@ -138,7 +153,7 @@ skills/game-data-advisor/SKILL.md   # 随插件分发的 Skill
 - **自身身份不能猜**（2026-12-03）：`yz_cat_group_info` 的 `self.role` 是唯一依据；为空时让模型回答"查不到自己的群身份"，`CAT_RULES` 第 7 条已明确禁止"我只是普通群员/没有管理权限"这类臆断。
 - **CK 提示话术**：体力/原石/剧诗未绑定时一律引导 `#扫码登陆`（Yunzai 侧 genshin 插件指令），不要说“请提供 UID”。
 - **自更新**（2026-11-26）：`/yz_mcp update` = fetch → 对比 → `merge --ff-only` → `restart_process` 自动重启。容器镜像**没有 ssh 客户端**，而 origin 是 SSH 地址，所以必须能回退到 HTTPS（`_https_fallback`），否则 fetch 一定失败。插件目录是 bind mount，容器内 merge 等于改宿主机工作区。
-- **注入优先级**（2026-11-26）：`qq` / `message_id` 强制覆盖模型填的值（模型不可能知道，编造即串号或贴错消息）；`group_id` 仅在模型给的**不是纯数字**或缺失时覆盖，纯数字保留（允许显式操作其他群）。拿不到真实 `message_id` 时主动清空模型值，让服务端返回“缺少 message_id”，而不是让它贴到随机消息上。
+- **注入优先级**（2026-12-25 修订）：一般工具 `qq` / `message_id` / `bot_id` 强制覆盖模型填的值（模型不可能知道，编造即串号或贴错消息）；`group_id` 仅在模型给的**不是纯数字**或缺失时覆盖，纯数字保留（允许显式操作其他群）。**例外 `yz_group_poke`**：`qq` 是目标，按“@ 的人（排除机器人）> 模型非发送者纯数字 > 发送者”注入；群聊强制当前群并注入 `scene=group`，私聊清空群号并注入 `scene=private`，缺群号由 Yunzai 报错而不是私聊戳。拿不到真实 `message_id` 时主动清空模型值，让服务端返回“缺少 message_id”，而不是让它贴到随机消息上。
 - **`message_id` 在 Yunzai 侧 schema 必须是 optional**：声明为 required 时模型无法提供，会直接拒绝调用工具并回复“没有 message_id”，用户侧表现为贴表情不可用。
 - **连接自愈**（2026-11-26）：AstrBot 核心只在 `anyio.ClosedResourceError` 时重连，而 Yunzai 侧会话 30 分钟 TTL 被回收后抛的是 `McpError("Session terminated")` / `404 Session not found`，导致“失败一次就一直失败”。插件补了兜底：调用前探针（`on_using_llm_tool`，15s TTL 缓存）+ 后台巡检（60s，先查 `/mcp/health` 再探会话）+ `client._reconnect()` 原地重连 + disable/enable 降级 + 10s 冷却；`/yz_mcp reconnect` 可手动强制。巡检同时刷新服务端 `lastSeen`，顺带保活。<br>**注意**：`_reconnect` 是 AstrBot 内部 API，升级要回归；`probe` 用 `session.list_tools()`，别改成不存在的 `send_ping`（本版本 SDK 没有）。
 - **提示词追加不覆盖**：用 `PROMPT_MARKER` 去重，`system_prompt` 可能被其他插件/人格改写。
@@ -166,5 +181,8 @@ skills/game-data-advisor/SKILL.md   # 随插件分发的 Skill
 - [ ] 群聊“帮我做个xx表情”（引用图片）→ `yz_meme_make` 的 `images` 带上了 URL（`/api/file/...` 或平台 URL）；未开 `features.meme` 时说功能未开启。
 - [ ] 群聊“@某人 射一下”→ `yz_meme_make` 参数含 `qqs`，返回 `avatars` 里有该 QQ，群里收到成品图。
 - [ ] 群聊“用我的头像做个xx”→ `avatar_source=sender` 或 `auto` 兜底，返回 `avatars=[自己QQ]`。
+- [ ] 群聊“戳一下 @某人”→ `yz_group_poke` 的 `qq` 是被 @ 的 QQ（不是发送者）、`group_id` 是当前群、`scene=group`、`bot_id` 是当前账号；实际在本群戳对方，不是私聊戳。
+- [ ] 群聊多 bot 在线：让当前号戳人，执行账号是收到消息的当前号；若当前号不在群内才回退群内其它账号，不能默认串到 `Bot.uin` 第一个账号。
+- [ ] 私聊“戳一下我”→ `scene=private` 且无 `group_id`，走 `friend_poke`，不会使用模型编造的群号。
 - [ ] `/yz_mcp status` 的「图片回传」显示的地址，用浏览器或 `curl` 能取到一张图（token 未过期时）。
 - [ ] 重启容器后 AstrBot 日志出现 `MCP 已连接: catstail-yunzai, tools=N`。

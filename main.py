@@ -30,7 +30,7 @@ SYSTEM_RULES = """【catstail 游戏数据规则】
 6. 未接入的游戏（如绝区零）直接说明暂不支持，不要假装查询；没有对应前缀的工具也不要用其他游戏的工具顶替。
 7. 工具返回的数值是唯一事实来源；配队/词条建议必须基于这些数值。
 8. 戳一戳、贴表情属于打扰性操作，只有用户明确要求时才调用，一次只做一个；被冷却拒绝时不要报秒数，自然回应或换个话题，不要连续重试。表情包按下面的图片与表情规则来，可以主动使用。
-9. 群互动工具里的 qq、group_id、message_id、bot_id 全部由插件在调用前自动注入真实值，你不需要也无法提供：不要填写、不要编造，更不要因为"没有 message_id"就拒绝调用或让用户重新发消息，直接调用工具即可；只有工具返回消息找不到/已过期这类错误时，才请用户重新发一条。
+9. 群互动工具里的 qq、group_id、message_id、bot_id 默认由插件在调用前自动注入真实值（戳一戳的目标是被 @ 的人或发送人时也无需填写 qq）：不要填写、不要编造，更不要因为"没有 message_id"就拒绝调用或让用户重新发消息，直接调用工具即可；只有用户明确给出纯数字目标 QQ 时戳一戳才需要填 qq，只有工具返回消息找不到/已过期这类错误时，才请用户重新发一条。戳一戳在群聊中固定在本群由当前账号执行，不会改成私聊或换其他 bot 账号。
 10. 用户用别称、简写、错字或称号称呼角色（如“胡淘”“往生堂堂主”）时，先用对应游戏的 yz_*_alias_resolve 确认是哪个角色，再查面板或圣遗物；解析不到就如实说明，不要猜成其他角色。
 11. 体力（yz_*_daily_note）、原石/星琼札记（yz_*_primogem_ledger）、剧诗（yz_gs_theater）必须使用用户本人绑定的米游社 Cookie：返回 CK_NOT_BOUND 时，让用户在聊天里直接发送 #扫码登陆 完成绑定后再查；不要说“请提供 UID”，也不要编造体力、原石等数值。
 12. 深渊用 yz_gs_abyss，只能查本期（current）与上期（previous），没有更早档期；剧诗用 yz_gs_theater，支持 current/previous/next/期数/日期。元素限定以返回的 elements 为准：elements 为空或 elements_source=none 时明确说明无法获取，禁止猜测本期/下期元素。
@@ -87,6 +87,17 @@ CK_BIND_HINT = "#扫码登陆"
 MAX_INJECT_MEMBERS = 10
 # 一次最多注入多少张图片（meme 生成接口的常见上限）
 MAX_INJECT_IMAGES = 4
+
+
+def _field(source: Any, key: str) -> str:
+    """从 dict 或对象里读字符串字段（不同适配器的 raw_message 形态不一样）。"""
+    if source is None:
+        return ""
+    if isinstance(source, dict):
+        value = source.get(key)
+    else:
+        value = getattr(source, key, "")
+    return str(value or "").strip()
 
 
 def is_lore_tool(name: str) -> bool:
@@ -958,7 +969,8 @@ class CatstailYunzaiBridge(Star):
     ) -> None:
         """把模型无法得知的真实上下文注入工具参数。
 
-        qq 用于确认查询对象与操作发起人，group_id/message_id 供群互动工具使用；
+        qq 用于确认查询对象与操作发起人（戳一戳时是目标：@ 的人/模型显式指定/发送者），
+        group_id/message_id/scene/bot_id 供群互动工具使用（戳一戳强制当前会话场景与群号）；
         qqs 是被 @ 的群友（批量查面板），images 是本条/引用消息里的图片地址（表情制作）。
         只注入工具声明过的参数，避免给严格校验参数的服务端塞多余字段。
         """
@@ -1000,19 +1012,50 @@ class CatstailYunzaiBridge(Star):
             return True
 
         sender = self._safe_str(getattr(event, "get_sender_id", None))
-        group_id = self._safe_str(getattr(event, "get_group_id", None))
+        group_id = self._event_group_id(event)
         message_id = self._message_id(event)
         self_id = self._self_id(event)
+        is_poke = name == f"{self.tool_prefix}group_poke"
+        scene = self._event_scene(event) if is_poke else ""
 
         injected: list[str] = []
-        if put("qq", sender, force=True):
+        if is_poke:
+            # 戳一戳的 qq 是「目标」而非发起人：真实 @ 优先于模型填值，模型未填时用发送者
+            mentions = self._mentioned_qqs(event)
+            existing = str(tool_args.get("qq") or "").strip()
+            if existing.isdigit() and existing != sender:
+                target = existing
+            elif mentions:
+                target = mentions[0]
+            elif existing.isdigit():
+                target = existing
+            else:
+                target = sender
+            if target and target.isdigit() and accepts("qq"):
+                tool_args["qq"] = target
+                injected.append("qq")
+            elif accepts("qq"):
+                tool_args.pop("qq", None)
+        elif put("qq", sender, force=True):
             injected.append("qq")
         elif not sender.isdigit() and accepts("qq"):
             # 非 QQ 平台或取不到发送者时，清掉模型可能编造的 qq
             tool_args.pop("qq", None)
+        if is_poke:
+            # 戳一戳以当前会话场景为准：群聊强制用本群，私聊清掉模型编造的群号，
+            # scene 让 Yunzai 在群聊缺群号时直接报错而不是降级成私聊戳
+            if accepts("scene"):
+                tool_args["scene"] = scene
+                injected.append("scene")
+            if accepts("group_id"):
+                if scene == "group" and group_id.isdigit():
+                    tool_args["group_id"] = group_id
+                    injected.append("group_id")
+                else:
+                    tool_args.pop("group_id", None)
         # 图片类工具由 AstrBot 侧发送：不注入 group_id，让 Yunzai 把图片当工具结果返回，
         # 否则图片会由 Yunzai 的某个 bot 账号直接发出去（多账号时可能串号）
-        if is_client_media_tool(name):
+        elif is_client_media_tool(name):
             if accepts("group_id"):
                 tool_args.pop("group_id", None)
         elif is_mute_tool(name):
@@ -1074,7 +1117,10 @@ class CatstailYunzaiBridge(Star):
                     )
 
         if injected:
-            shown = [("qq=" + sender[:4] + "***") if key == "qq" else key for key in injected]
+            shown = [
+                ("qq=" + str(tool_args.get("qq") or sender)[:4] + "***") if key == "qq" else key
+                for key in injected
+            ]
             self.logger.debug(f"{name}: 注入 {', '.join(shown)}")
 
     @staticmethod
@@ -1093,9 +1139,7 @@ class CatstailYunzaiBridge(Star):
 
     def _mentioned_qqs(self, event: AstrMessageEvent) -> list[str]:
         """消息里被 @ 的群友 QQ，排除机器人自己与 @全体成员。"""
-        self_id = str(
-            getattr(getattr(event, "message_obj", None), "self_id", "") or ""
-        ).strip()
+        self_id = self._self_id(event)
         out: list[str] = []
         for comp in self._components(event):
             if not _is_at(comp):
@@ -1233,22 +1277,78 @@ class CatstailYunzaiBridge(Star):
             return ""
 
     @staticmethod
+    def _event_group_id(event: AstrMessageEvent) -> str:
+        """取当前会话群号（保真为字符串）；私聊或取不到时返回空串。"""
+        candidates: list[Any] = []
+        getter = getattr(event, "get_group_id", None)
+        if callable(getter):
+            try:
+                candidates.append(getter())
+            except Exception:
+                pass
+        obj = getattr(event, "message_obj", None)
+        raw = getattr(obj, "raw_message", None)
+        candidates.extend(
+            [
+                _field(obj, "group_id"),
+                _field(event, "group_id"),
+                _field(raw, "group_id"),
+            ]
+        )
+        for value in candidates:
+            text = str(value or "").strip()
+            if text:
+                return text
+        return ""
+
+    @staticmethod
+    def _event_scene(event: AstrMessageEvent) -> str:
+        """判断当前消息来自群聊还是私聊，用于戳一戳场景优先。"""
+        candidates: list[Any] = []
+        getter = getattr(event, "get_message_type", None)
+        if callable(getter):
+            try:
+                candidates.append(getter())
+            except Exception:
+                pass
+        obj = getattr(event, "message_obj", None)
+        candidates.append(getattr(obj, "type", None))
+        for value in candidates:
+            raw = str(getattr(value, "value", value) or "").strip().lower()
+            if "group" in raw:
+                return "group"
+            if "friend" in raw or "private" in raw:
+                return "private"
+        return "group" if CatstailYunzaiBridge._event_group_id(event) else "private"
+
+    @staticmethod
     def _self_id(event: AstrMessageEvent) -> str:
         """收到这条消息的机器人账号（平台 self_id）。
 
         多 bot 账号同时在线时，Yunzai 侧按 bot_id 选号执行（禁言、戳一戳、贴表情），
         小号发言则用它排除自身，保证不会用当前账号冒充小号。
         """
+        candidates: list[Any] = []
         getter = getattr(event, "get_self_id", None)
         if callable(getter):
             try:
-                value = str(getter() or "").strip()
+                candidates.append(getter())
             except Exception:
-                value = ""
-            if value.isdigit():
-                return value
-        raw = str(getattr(getattr(event, "message_obj", None), "self_id", "") or "").strip()
-        return raw if raw.isdigit() else ""
+                pass
+        obj = getattr(event, "message_obj", None)
+        raw = getattr(obj, "raw_message", None)
+        candidates.extend(
+            [
+                _field(obj, "self_id"),
+                _field(raw, "self_id"),
+                _field(event, "self_id"),
+            ]
+        )
+        for value in candidates:
+            text = str(value or "").strip()
+            if text.isdigit():
+                return text
+        return ""
 
     @staticmethod
     def _message_id(event: AstrMessageEvent) -> str:
@@ -1256,7 +1356,7 @@ class CatstailYunzaiBridge(Star):
         obj = getattr(event, "message_obj", None)
         raw = getattr(obj, "raw_message", None)
         for source in (raw, obj):
-            value = str(getattr(source, "message_id", "") or "").strip()
+            value = _field(source, "message_id")
             if value.isdigit():
                 return value
         return ""

@@ -109,11 +109,12 @@ environment:
 
 ## 身份与上下文注入
 
-- `qq` 取当前发言人（不取被 @ 的人），"查我自己"由插件注入；`uid` 仍可由模型按用户明说的值填写，Yunzai 侧显式 UID 优先。
+- `qq` 取当前发言人（不取被 @ 的人），"查我自己"由插件注入；`uid` 仍可由模型按用户明说的值填写，Yunzai 侧显式 UID 优先。**例外：`yz_group_poke` 的 `qq` 是戳一戳目标**，按「消息里被 @ 的人（排除机器人）> 模型显式填的非发送者目标 > 发送者」注入，缺省才戳发送者。
 - `qqs`：消息里被 **@** 的群友 QQ（排除机器人自己与 @全体成员，上限 10），用于 `yz_*_member_profile` 一次查多人。模型从 `@昵称(qq)` 纯文本里读可能漏人，因此以消息段为准并合并模型给的值。
-- `group_id`：模型给纯数字时保留（允许显式操作其他群），否则用当前群；**图片类工具除外**——`yz_*_character_image`、`yz_meme_make`、`yz_sticker_send` 一律不注入群号（并清掉模型给的值），否则 Yunzai 会自己发图，多 bot 时串号。
+- `group_id`：模型给纯数字时保留（允许显式操作其他群），否则用当前群；**戳一戳例外**——群聊强制用当前群号，私聊清空模型群号（避免群戳变私聊或私聊变群戳）；**图片类工具除外**——`yz_*_character_image`、`yz_meme_make`、`yz_sticker_send` 一律不注入群号（并清掉模型给的值），否则 Yunzai 会自己发图，多 bot 时串号。
+- `scene`：仅 `yz_group_poke` 注入 `group` / `private`；群聊事件缺数字群号时 Yunzai 直接报错，不降级为私聊戳。
 - `message_id`：强制用本条消息 ID；取不到时清空模型值，让服务端返回“缺少 message_id”，而不是贴到随机消息上。
-- `bot_id`：收到这条消息的机器人账号（平台 `self_id`），强制注入。群禁言/戳一戳/贴表情用它执行；小号发言（`yz_cat_speak`）用它**排除自身**，保证不会用当前账号冒充小号。
+- `bot_id`：收到这条消息的机器人账号（平台 `self_id`），强制注入。群禁言/戳一戳/贴表情优先用它执行；小号发言（`yz_cat_speak`）用它**排除自身**，保证不会用当前账号冒充小号。Yunzai 群聊选号会优先当前账号且要求账号在当前群，不会随便换成 `Bot.uin` 里的第一个其它 bot。
 - 禁言工具（`yz_cat_mute`）额外处理：从 manifest 读 `cat.muteGroups`，当前群不在名单里就不注入 `group_id`（Yunzai 会直接拒绝），避免在未开启的群里误操作。
 - `images`：本条消息与**引用消息**里的图片地址，只接受 http/https（Yunzai 侧按 URL 下载），本地路径或 `file://` 不会下发。
 - 非 QQ 平台或取不到发送者时，会移除模型可能编造的 `qq`，让 Yunzai 返回 `UID_NOT_BOUND`。
@@ -213,7 +214,8 @@ AstrBot 启动
 用户提问
   ├─ on_llm_request：追加固定规则；存在语料/表情工具时按需追加对应规则
   ├─ 模型调用 yz_gs_player_profile（不填 qq）或 yz_gs_lore_search
-  ├─ on_using_llm_tool：注入 qq / group_id / message_id，
+  ├─ on_using_llm_tool：注入 qq / group_id / message_id / bot_id，
+  │   戳一戳额外按 @ 目标注入 qq、注入 scene，并强制定位当前群/当前账号；
   │   按工具声明再注入 qqs（被 @ 的群友）与 images（消息/引用里的图片）；
   │   图片类工具不注入 group_id（让 Yunzai 只返回图片）
   ├─ MCP 返回数据；图片工具返回 MCP image content
